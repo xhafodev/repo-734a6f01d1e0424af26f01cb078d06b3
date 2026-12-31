@@ -502,9 +502,51 @@ do
             Assets = Assets
         }
 
+        -- Roblox only draws four CanvasGroups inside each other, a fifth shows up as a white box.
+        -- Past that depth a clipped Frame is used, which shows and hides without the fade
+        function Library:Group(Parent)
+            local Depth = 0
+            local Ancestor = Parent
+            while Ancestor do
+                if Ancestor:IsA("CanvasGroup") then
+                    Depth = Depth + 1
+                end
+                Ancestor = Ancestor.Parent
+            end
+            if Depth < 4 then
+                return Instance.new("CanvasGroup")
+            end
+            local Frame = Instance.new("Frame")
+            Frame.ClipsDescendants = true
+            return Frame
+        end
+
+        function Library:SetGroup(Object, Transparency)
+            if Object:IsA("CanvasGroup") then
+                Object.GroupTransparency = Transparency
+            else
+                Object.Visible = Transparency < 1
+            end
+        end
+
+        function Library:GetGroup(Object)
+            if Object:IsA("CanvasGroup") then
+                return Object.GroupTransparency
+            end
+            return Object.Visible and 0 or 1
+        end
+
         function Library:Animate(Object, Info, Properties, Previous)
             if Previous then
                 Previous:Cancel()
+            end
+            if Properties.GroupTransparency and not Object:IsA("CanvasGroup") then
+                local Transparency = Properties.GroupTransparency
+                Properties.GroupTransparency = nil
+                -- When it also shrinks, it stays visible until that is done
+                if Transparency < 1 or next(Properties) == nil then
+                    Library:SetGroup(Object, Transparency)
+                end
             end
             local Tween = TweenService:Create(Object, Info, Properties)
             Tween:Play()
@@ -2733,6 +2775,285 @@ do
                 return Page
             end
 
+            -- A group of child controls under a parent control. Gap is the space kept below the rows
+            -- Rows with a title above their box: the guide line points at the box instead of the row's middle
+            local GuideTargets = {
+                ["Slider"] = "Slider",
+                ["Range slider"] = "Range slider",
+                ["Textbox"] = "Textbox",
+                ["Dropdown"] = "Preview"
+            }
+
+            function Panels.Main:Expand(Owner, Parent, Gap)
+                Gap = Gap or 0
+                local Theme = Themes.Default
+
+                local Clip = Library:Group(Owner.Elements)
+                Clip.Name = "Expand"
+                Clip.BackgroundTransparency = 1
+                Clip.BorderSizePixel = 0
+                Clip.Size = UDim2.new(1, 0, 0, 0)
+                Library:SetGroup(Clip, 1)
+                Clip.Visible = false
+                Clip.LayoutOrder = #Owner.Elements:GetChildren()
+                Clip.Parent = Owner.Elements
+
+                local Content = Instance.new("Frame")
+                Content.Name = "Content"
+                Content.BackgroundTransparency = 1
+                Content.BorderSizePixel = 0
+                Content.Size = UDim2.new(1, 0, 0, 0)
+                Content.Parent = Clip
+
+                local Trunk = Instance.new("Frame")
+                Trunk.Name = "Trunk"
+                Trunk.BackgroundColor3 = Theme.Accent
+                Trunk.BorderSizePixel = 0
+                Trunk.Position = UDim2.fromOffset(14, 0)
+                Trunk.Size = UDim2.new(0, 1, 0, 0)
+                Trunk.Parent = Content
+
+                local BranchLayer = Instance.new("Frame")
+                BranchLayer.Name = "Branches"
+                BranchLayer.BackgroundTransparency = 1
+                BranchLayer.BorderSizePixel = 0
+                BranchLayer.Size = UDim2.new(1, 0, 0, 0)
+                BranchLayer.Parent = Content
+
+                local Elements = Instance.new("Frame")
+                Elements.Name = "Elements list"
+                Elements.AutomaticSize = Enum.AutomaticSize.Y
+                Elements.BackgroundTransparency = 1
+                Elements.BorderSizePixel = 0
+                Elements.Position = UDim2.fromOffset(18, 0)
+                Elements.Size = UDim2.new(1, -18, 0, 0)
+                Elements.Parent = Content
+
+                local Layout = Instance.new("UIListLayout")
+                Layout.FillDirection = Enum.FillDirection.Vertical
+                Layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+                Layout.VerticalAlignment = Enum.VerticalAlignment.Top
+                Layout.HorizontalFlex = Enum.UIFlexAlignment.Fill
+                Layout.VerticalFlex = Enum.UIFlexAlignment.None
+                Layout.Padding = UDim.new(0, 4)
+                Layout.SortOrder = Enum.SortOrder.LayoutOrder
+                Layout.Wraps = false
+                Layout.Parent = Elements
+
+                local Expand = {
+                    Window = Owner.Window,
+                    Owner = Parent,
+                    Frame = Clip,
+                    Content = Content,
+                    Elements = Elements,
+                    Open = false,
+                    Height = 0,
+                    LastY = 0,
+                    Linked = false,
+                    Cycle = 0,
+                    BranchFrames = {}
+                }
+
+                function Expand:Refresh()
+                    local Rows = {}
+                    for _, Child in ipairs(Elements:GetChildren()) do
+                        -- Nested groups draw their own lines
+                        if Child:IsA("GuiObject") and Child.Visible and Child.Name ~= "Expand" and Child.Name ~= "Expand list" then
+                            Rows[#Rows + 1] = Child
+                        end
+                    end
+                    table.sort(Rows, function(A, B)
+                        return A.LayoutOrder < B.LayoutOrder
+                    end)
+
+                    local LastY = 0
+                    for Index, Row in ipairs(Rows) do
+                        local Branch = Expand.BranchFrames[Index]
+                        if not Branch then
+                            Branch = Instance.new("Frame")
+                            Branch.Name = "Branch"
+                            Branch.BackgroundColor3 = Theme.Accent
+                            Branch.BorderSizePixel = 0
+                            Branch.Size = UDim2.fromOffset(10, 1)
+                            Branch.Parent = BranchLayer
+
+                            local Fade = Instance.new("UIGradient")
+                            Fade.Transparency = NumberSequence.new({
+                                NumberSequenceKeypoint.new(0, 0),
+                                NumberSequenceKeypoint.new(0.55, 0),
+                                NumberSequenceKeypoint.new(1, 1)
+                            })
+                            Fade.Parent = Branch
+                            Expand.BranchFrames[Index] = Branch
+                        end
+                        local Target = GuideTargets[Row.Name] and Row:FindFirstChild(GuideTargets[Row.Name]) or Row
+                        local Y = math.floor(Target.AbsolutePosition.Y - Content.AbsolutePosition.Y + Target.AbsoluteSize.Y * 0.5)
+                        Branch.Position = UDim2.fromOffset(14, Y)
+                        Branch.Visible = true
+                        LastY = math.max(LastY, Y)
+                    end
+
+                    for Index = #Rows + 1, #Expand.BranchFrames do
+                        Expand.BranchFrames[Index].Visible = false
+                    end
+
+                    local Height = Elements.AbsoluteSize.Y > 0 and Elements.AbsoluteSize.Y + Gap or 0
+                    Expand.Height = Height
+                    Content.Size = UDim2.new(1, 0, 0, Height)
+                    BranchLayer.Size = UDim2.new(1, 0, 0, Height)
+                    Expand.LastY = math.max(LastY, 0)
+                    Trunk.Size = UDim2.new(0, 1, 0, Expand.Linked and Height or Expand.LastY)
+
+                    if Expand.Open then
+                        if Expand.Tween then
+                            Expand.Tween:Cancel()
+                        end
+                        Expand.Tween = Library:Animate(Clip, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                            Size = UDim2.new(1, 0, 0, Height),
+                            GroupTransparency = 0
+                        })
+                    end
+                end
+
+                -- Linked groups run their line down into the group below them
+                function Expand:SetLinked(Value)
+                    Expand.Linked = Value
+                    Trunk.Size = UDim2.new(0, 1, 0, Value and Expand.Height or Expand.LastY)
+                end
+
+                function Expand:SetOpen(Value, Instant)
+                    Value = Value == true
+                    if Expand.Open == Value then
+                        if Value then
+                            Expand:Refresh()
+                        end
+                        return
+                    end
+
+                    Expand.Open = Value
+                    Expand.Cycle = Expand.Cycle + 1
+                    local Cycle = Expand.Cycle
+
+                    if Expand.Tween then
+                        Expand.Tween:Cancel()
+                    end
+
+                    if Value then
+                        Clip.Visible = true
+                        Expand:Refresh()
+                        if Instant then
+                            Clip.Size = UDim2.new(1, 0, 0, Expand.Height)
+                            Library:SetGroup(Clip, 0)
+                        end
+                        return
+                    end
+
+                    -- Popups float above the menu, so they have to close with the row they belong to
+                    local Current = Panels.Main.CurrentDropdown
+                    if Current and Current.Frame:IsDescendantOf(Clip) then
+                        Current:Close()
+                    end
+                    Current = Panels.Main.CurrentColorpicker
+                    if Current and Current.Frame:IsDescendantOf(Clip) then
+                        Current:Close()
+                    end
+                    Current = Panels.Main.CurrentContext
+                    if Current and Current.Frame:IsDescendantOf(Clip) then
+                        Current:CloseContext()
+                    end
+
+                    if Instant then
+                        Clip.Size = UDim2.new(1, 0, 0, 0)
+                        Library:SetGroup(Clip, 1)
+                        Clip.Visible = false
+                        return
+                    end
+
+                    Expand.Tween = Library:Animate(Clip, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                        Size = UDim2.new(1, 0, 0, 0),
+                        GroupTransparency = 1
+                    })
+                    Expand.Tween.Completed:Connect(function()
+                        if Expand.Cycle == Cycle and not Expand.Open then
+                            Clip.Visible = false
+                        end
+                    end)
+                end
+
+                function Expand:Toggle(Config)
+                    return Panels.Main:Toggle(self, Config)
+                end
+
+                function Expand:Dropdown(Config)
+                    return Panels.Main:Dropdown(self, Config)
+                end
+
+                function Expand:Button(Config)
+                    return Panels.Main:Button(self, Config)
+                end
+
+                function Expand:Textbox(Config)
+                    return Panels.Main:Textbox(self, Config)
+                end
+
+                function Expand:CompactTextbox(Config)
+                    Config = Config or {}
+                    Config.Compact = true
+                    return Panels.Main:Textbox(self, Config)
+                end
+
+                function Expand:List(Config)
+                    return Panels.Main:List(self, Config)
+                end
+
+                function Expand:Label(Config)
+                    return Panels.Main:Label(self, Config)
+                end
+
+                function Expand:Keybind(Config)
+                    return Panels.Main:Keybind(self, Config)
+                end
+
+                function Expand:Colorpicker(Config)
+                    return Panels.Main:ColorpickerRow(self, Config)
+                end
+
+                function Expand:Slider(Config)
+                    return Panels.Main:Slider(self, Config)
+                end
+
+                function Expand:RangeSlider(Config)
+                    return Panels.Main:RangeSlider(self, Config)
+                end
+
+                function Expand:CompactSlider(Config)
+                    Config = Config or {}
+                    Config.Compact = true
+                    return Panels.Main:Slider(self, Config)
+                end
+
+                function Expand:CompactRangeSlider(Config)
+                    Config = Config or {}
+                    Config.Compact = true
+                    return Panels.Main:RangeSlider(self, Config)
+                end
+
+                Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+                    Expand:Refresh()
+                end)
+                Elements:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+                    Expand:Refresh()
+                end)
+
+                task.spawn(function()
+                    RunService.RenderStepped:Wait()
+                    RunService.RenderStepped:Wait()
+                    Expand:Refresh()
+                end)
+
+                return Expand
+            end
+
             function Panels.Main:Toggle(Owner, Options)
                 Options = Options or {}
                 local Theme = Themes.Default
@@ -2927,252 +3248,13 @@ do
                     return Panels.Main:Colorpicker(self, Settings)
                 end
 
+                -- Child controls that only show while the toggle is on
                 function Toggle:Expand()
-                    if Toggle.Expansion then
-                        return Toggle.Expansion
+                    if not Toggle.Expansion then
+                        Toggle.Expansion = Panels.Main:Expand(Owner, Toggle)
+                        Toggle.Expansion:SetOpen(Toggle:Get(), true)
                     end
-
-                    local Clip = Instance.new("CanvasGroup")
-                    Clip.Name = "Expand"
-                    Clip.BackgroundTransparency = 1
-                    Clip.BorderSizePixel = 0
-                    Clip.Size = UDim2.new(1, 0, 0, 0)
-                    Clip.GroupTransparency = 1
-                    Clip.Visible = false
-                    Clip.LayoutOrder = #Owner.Elements:GetChildren()
-                    Clip.Parent = Owner.Elements
-
-                    local Content = Instance.new("Frame")
-                    Content.Name = "Content"
-                    Content.BackgroundTransparency = 1
-                    Content.BorderSizePixel = 0
-                    Content.Size = UDim2.new(1, 0, 0, 0)
-                    Content.Parent = Clip
-
-                    local Trunk = Instance.new("Frame")
-                    Trunk.Name = "Trunk"
-                    Trunk.BackgroundColor3 = Theme.Accent
-                    Trunk.BorderSizePixel = 0
-                    Trunk.Position = UDim2.fromOffset(14, 0)
-                    Trunk.Size = UDim2.new(0, 1, 0, 0)
-                    Trunk.Parent = Content
-
-                    local BranchLayer = Instance.new("Frame")
-                    BranchLayer.Name = "Branches"
-                    BranchLayer.BackgroundTransparency = 1
-                    BranchLayer.BorderSizePixel = 0
-                    BranchLayer.Size = UDim2.new(1, 0, 0, 0)
-                    BranchLayer.Parent = Content
-
-                    local Elements = Instance.new("Frame")
-                    Elements.Name = "Elements list"
-                    Elements.AutomaticSize = Enum.AutomaticSize.Y
-                    Elements.BackgroundTransparency = 1
-                    Elements.BorderSizePixel = 0
-                    Elements.Position = UDim2.fromOffset(18, 0)
-                    Elements.Size = UDim2.new(1, -18, 0, 0)
-                    Elements.Parent = Content
-
-                    local Layout = Instance.new("UIListLayout")
-                    Layout.FillDirection = Enum.FillDirection.Vertical
-                    Layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-                    Layout.VerticalAlignment = Enum.VerticalAlignment.Top
-                    Layout.HorizontalFlex = Enum.UIFlexAlignment.Fill
-                    Layout.VerticalFlex = Enum.UIFlexAlignment.None
-                    Layout.Padding = UDim.new(0, 4)
-                    Layout.SortOrder = Enum.SortOrder.LayoutOrder
-                    Layout.Wraps = false
-                    Layout.Parent = Elements
-
-                    local Expand = {
-                        Window = Owner.Window,
-                        Owner = Toggle,
-                        Frame = Clip,
-                        Content = Content,
-                        Elements = Elements,
-                        Open = false,
-                        Height = 0,
-                        Cycle = 0,
-                        BranchFrames = {}
-                    }
-
-                    function Expand:Refresh()
-                        local Rows = {}
-                        for _, Child in ipairs(Elements:GetChildren()) do
-                            if Child:IsA("GuiObject") and Child.Visible then
-                                Rows[#Rows + 1] = Child
-                            end
-                        end
-                        table.sort(Rows, function(A, B)
-                            return A.LayoutOrder < B.LayoutOrder
-                        end)
-
-                        local LastY = 0
-                        for Index, Row in ipairs(Rows) do
-                            local Branch = Expand.BranchFrames[Index]
-                            if not Branch then
-                                Branch = Instance.new("Frame")
-                                Branch.Name = "Branch"
-                                Branch.BackgroundColor3 = Theme.Accent
-                                Branch.BorderSizePixel = 0
-                                Branch.Size = UDim2.fromOffset(10, 1)
-                                Branch.Parent = BranchLayer
-
-                                local Fade = Instance.new("UIGradient")
-                                Fade.Transparency = NumberSequence.new({
-                                    NumberSequenceKeypoint.new(0, 0),
-                                    NumberSequenceKeypoint.new(0.55, 0),
-                                    NumberSequenceKeypoint.new(1, 1)
-                                })
-                                Fade.Parent = Branch
-                                Expand.BranchFrames[Index] = Branch
-                            end
-                            local Y = Row.AbsolutePosition.Y - Content.AbsolutePosition.Y + Row.AbsoluteSize.Y * 0.5
-                            Branch.Position = UDim2.fromOffset(14, math.floor(Y))
-                            Branch.Visible = true
-                            LastY = math.max(LastY, Y)
-                        end
-
-                        for Index = #Rows + 1, #Expand.BranchFrames do
-                            Expand.BranchFrames[Index].Visible = false
-                        end
-
-                        local Height = Elements.AbsoluteSize.Y
-                        Expand.Height = Height
-                        Content.Size = UDim2.new(1, 0, 0, Height)
-                        BranchLayer.Size = UDim2.new(1, 0, 0, Height)
-                        Trunk.Size = UDim2.new(0, 1, 0, math.max(LastY, 0))
-
-                        if Expand.Open then
-                            if Expand.Tween then
-                                Expand.Tween:Cancel()
-                            end
-                            Expand.Tween = Library:Animate(Clip, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                                Size = UDim2.new(1, 0, 0, Height),
-                                GroupTransparency = 0
-                            })
-                        end
-                    end
-
-                    function Expand:SetOpen(Value, Instant)
-                        Value = Value == true
-                        if Expand.Open == Value then
-                            if Value then
-                                Expand:Refresh()
-                            end
-                            return
-                        end
-
-                        Expand.Open = Value
-                        Expand.Cycle = Expand.Cycle + 1
-                        local Cycle = Expand.Cycle
-
-                        if Expand.Tween then
-                            Expand.Tween:Cancel()
-                        end
-
-                        if Value then
-                            Clip.Visible = true
-                            Expand:Refresh()
-                            if Instant then
-                                Clip.Size = UDim2.new(1, 0, 0, Expand.Height)
-                                Clip.GroupTransparency = 0
-                            end
-                            return
-                        end
-
-                        if Instant then
-                            Clip.Size = UDim2.new(1, 0, 0, 0)
-                            Clip.GroupTransparency = 1
-                            Clip.Visible = false
-                            return
-                        end
-
-                        Expand.Tween = Library:Animate(Clip, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                            Size = UDim2.new(1, 0, 0, 0),
-                            GroupTransparency = 1
-                        })
-                        Expand.Tween.Completed:Connect(function()
-                            if Expand.Cycle == Cycle and not Expand.Open then
-                                Clip.Visible = false
-                            end
-                        end)
-                    end
-
-                    function Expand:Toggle(Config)
-                        return Panels.Main:Toggle(self, Config)
-                    end
-
-                    function Expand:Dropdown(Config)
-                        return Panels.Main:Dropdown(self, Config)
-                    end
-
-                    function Expand:Button(Config)
-                        return Panels.Main:Button(self, Config)
-                    end
-
-                    function Expand:Textbox(Config)
-                        return Panels.Main:Textbox(self, Config)
-                    end
-
-                    function Expand:CompactTextbox(Config)
-                        Config = Config or {}
-                        Config.Compact = true
-                        return Panels.Main:Textbox(self, Config)
-                    end
-
-                    function Expand:List(Config)
-                        return Panels.Main:List(self, Config)
-                    end
-
-                    function Expand:Label(Config)
-                        return Panels.Main:Label(self, Config)
-                    end
-
-                    function Expand:Keybind(Config)
-                        return Panels.Main:Keybind(self, Config)
-                    end
-
-                    function Expand:Colorpicker(Config)
-                        return Panels.Main:ColorpickerRow(self, Config)
-                    end
-
-                    function Expand:Slider(Config)
-                        return Panels.Main:Slider(self, Config)
-                    end
-
-                    function Expand:RangeSlider(Config)
-                        return Panels.Main:RangeSlider(self, Config)
-                    end
-
-                    function Expand:CompactSlider(Config)
-                        Config = Config or {}
-                        Config.Compact = true
-                        return Panels.Main:Slider(self, Config)
-                    end
-
-                    function Expand:CompactRangeSlider(Config)
-                        Config = Config or {}
-                        Config.Compact = true
-                        return Panels.Main:RangeSlider(self, Config)
-                    end
-
-                    Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-                        Expand:Refresh()
-                    end)
-                    Elements:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-                        Expand:Refresh()
-                    end)
-
-                    Toggle.Expansion = Expand
-                    Expand:SetOpen(Toggle:Get(), true)
-                    task.spawn(function()
-                        RunService.RenderStepped:Wait()
-                        RunService.RenderStepped:Wait()
-                        Expand:Refresh()
-                    end)
-
-                    return Expand
+                    return Toggle.Expansion
                 end
 
                 if Toggle.KeybindFlag then
@@ -3886,7 +3968,7 @@ do
                 })
                 PreviewGradient.Parent = Preview
 
-                local ValueGroup = Instance.new("CanvasGroup")
+                local ValueGroup = Library:Group(Preview)
                 ValueGroup.Name = "Value"
                 ValueGroup.BackgroundTransparency = 1
                 ValueGroup.BorderSizePixel = 0
@@ -4151,7 +4233,130 @@ do
                 local IconOpen = false
                 local IconCycle = 0
 
+                local Expansions = {}
+                local ExpandHolder
+                local ExpandLayout
+
+                local function FindOption(Value)
+                    if type(Value) == "number" and Items[Value] ~= nil then
+                        return Value
+                    end
+                    return table.find(Items, Value)
+                end
+
+                local function RefreshHolder()
+                    local Last
+                    for _, Expand in Expansions do
+                        if Expand.Open then
+                            if Last then
+                                Last:SetLinked(true)
+                            end
+                            Last = Expand
+                        end
+                    end
+                    if Last then
+                        Last:SetLinked(false)
+                    end
+
+                    local Height = ExpandLayout.AbsoluteContentSize.Y - 4
+                    local Showing = false
+                    for _, Expand in Expansions do
+                        Showing = Showing or Expand.Frame.Visible
+                    end
+                    ExpandHolder.Visible = Showing
+                    ExpandHolder.Size = UDim2.new(1, 0, 0, math.max(Height, 0))
+                end
+
+                function Dropdown:RefreshExpansions(Instant)
+                    if not ExpandHolder then
+                        return
+                    end
+                    for _, Expand in Expansions do
+                        local Open = false
+                        for Index in Expand.Options do
+                            if Multiple and Selected[Index] or not Multiple and Index == SelectedIndex then
+                                Open = true
+                                break
+                            end
+                        end
+                        -- Unchanged groups are left alone so their animation isn't restarted
+                        if Expand.Open ~= Open then
+                            Expand:SetOpen(Open, Instant)
+                        end
+                    end
+                    RefreshHolder()
+                end
+
+                -- Child controls that only show while Option is picked. A list of options shows them for any of those
+                function Dropdown:Expand(Option)
+                    local Picked = {}
+                    local First
+                    for _, Value in type(Option) == "table" and Option or { Option } do
+                        local Index = FindOption(Value)
+                        if Index then
+                            Picked[Index] = true
+                            First = math.min(First or Index, Index)
+                        end
+                    end
+                    if not First then
+                        error("Dropdown:Expand needs an option from the dropdown, got " .. tostring(Option), 2)
+                    end
+
+                    for _, Expand in Expansions do
+                        local Same = true
+                        for Index in Items do
+                            if Expand.Options[Index] ~= Picked[Index] then
+                                Same = false
+                                break
+                            end
+                        end
+                        if Same then
+                            return Expand
+                        end
+                    end
+
+                    if not ExpandHolder then
+                        ExpandHolder = Instance.new("Frame")
+                        ExpandHolder.Name = "Expand list"
+                        ExpandHolder.BackgroundTransparency = 1
+                        ExpandHolder.BorderSizePixel = 0
+                        ExpandHolder.Size = UDim2.new(1, 0, 0, 0)
+                        ExpandHolder.Visible = false
+                        ExpandHolder.LayoutOrder = #Owner.Elements:GetChildren()
+                        ExpandHolder.Parent = Owner.Elements
+
+                        ExpandLayout = Instance.new("UIListLayout")
+                        ExpandLayout.FillDirection = Enum.FillDirection.Vertical
+                        ExpandLayout.SortOrder = Enum.SortOrder.LayoutOrder
+                        ExpandLayout.Parent = ExpandHolder
+                        ExpandLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(RefreshHolder)
+                    end
+
+                    local Expand = Panels.Main:Expand({ Window = Owner.Window, Elements = ExpandHolder }, Dropdown, 4)
+                    Expand.Options = Picked
+                    Expand.First = First
+                    Expand.Order = #Expansions
+                    table.insert(Expansions, Expand)
+
+                    -- Groups follow the order of the options, not the order they were made in
+                    table.sort(Expansions, function(A, B)
+                        if A.First ~= B.First then
+                            return A.First < B.First
+                        end
+                        return A.Order < B.Order
+                    end)
+                    for Index, Group in Expansions do
+                        Group.Frame.LayoutOrder = Index
+                    end
+
+                    Expand.Frame:GetPropertyChangedSignal("Visible"):Connect(RefreshHolder)
+                    Dropdown:RefreshExpansions(true)
+                    return Expand
+                end
+
                 function Dropdown:Refresh(Fire)
+                    Dropdown:RefreshExpansions()
+
                     local Values = {}
                     local NewText
 
@@ -4195,7 +4400,7 @@ do
                         ValueLabel.Text = NewText
 
                         if PreviewFadeTween then PreviewFadeTween:Cancel() end
-                        ValueGroup.GroupTransparency = 1
+                        Library:SetGroup(ValueGroup, 1)
                         PreviewFadeTween = Library:Animate(ValueGroup, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
                             GroupTransparency = 0
                         })
@@ -4871,12 +5076,12 @@ do
                 })
                 BoxGradient.Parent = Box
 
-                local Hint = Instance.new("CanvasGroup")
+                local Hint = Library:Group(Box)
                 Hint.Name = "Placeholder"
                 Hint.BackgroundTransparency = 1
                 Hint.BorderSizePixel = 0
                 Hint.Size = UDim2.fromScale(1, 1)
-                Hint.GroupTransparency = 0
+                Library:SetGroup(Hint, 0)
                 Hint.Parent = Box
 
                 local HintLabel = Instance.new("TextLabel")
@@ -4974,7 +5179,7 @@ do
                     if HintTween then
                         HintTween:Cancel()
                     end
-                    if Hint.GroupTransparency ~= Target then
+                    if Library:GetGroup(Hint) ~= Target then
                         HintTween = Library:Animate(Hint, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
                             GroupTransparency = Target
                         })
@@ -6140,14 +6345,14 @@ do
                 }
 
                 function List:AddOption(Item, Index, Animated)
-                    local Frame = Instance.new("CanvasGroup")
+                    local Frame = Library:Group(Scroll)
                     Frame.Name = "Option"
                     Frame.BackgroundTransparency = 1
                     Frame.BorderSizePixel = 0
                     Frame.ClipsDescendants = true
                     Frame.LayoutOrder = Index
                     Frame.Size = UDim2.new(1, 0, 0, Animated and 0 or 13)
-                    Frame.GroupTransparency = Animated and 1 or 0
+                    Library:SetGroup(Frame, Animated and 1 or 0)
                     Frame.Parent = Scroll
 
                     local Option = Instance.new("TextButton")
