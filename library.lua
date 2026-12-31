@@ -99,7 +99,7 @@ do
         Themes.Presets = {}
         Themes.Order = {}
         for _, Preset in {
-            { "Default", "CCCCFF 222029 1B191F 9A9A9A 000000 3A3742 000000 E6E5E9 C8C7CB 767678" },
+            { "default", "CCCCFF 222029 1B191F 9A9A9A 000000 3A3742 000000 E6E5E9 C8C7CB 767678" },
             { "primordial", "CF9BA6 222222 171717 A6A6A6 000000 323232 000000 FFFFFF AFAFAF 787878" },
             { "aimware", "C82828 2A2A2A 141414 A0A0A0 000000 424242 000000 FFFFFF B4B4B4 787878" },
             { "onetap", "E3B062 2D3039 21242A A6A6A6 000000 40444F 000000 FFFFFF A9ACB5 747884" },
@@ -129,7 +129,7 @@ do
         Themes.Ignored = {}
         Themes.Pickers = {}
         Themes.Listeners = {}
-        Themes.Current = "Default"
+        Themes.Current = "default"
 
         function Themes:OnChange(Callback)
             if type(Callback) ~= "function" then
