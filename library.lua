@@ -127,16 +127,29 @@ do
         Themes.TabOutline = false
         Themes.TabStrokes = {}
 
-        function Themes:AddTabStroke(Stroke)
-            Themes.TabStrokes[Stroke] = true
-            Stroke.Enabled = Themes.TabOutline
+        -- Subtabs and inactive tabs always keep a 1px outline on their letters.
+        -- TabOutline adds it to the selected tab as well.
+        function Themes:IsTabStrokeOn(Stroke)
+            local State = Themes.TabStrokes[Stroke]
+            return State == nil or State.SubTab or not State.Selected or Themes.TabOutline
+        end
+
+        function Themes:AddTabStroke(Stroke, SubTab)
+            Themes.TabStrokes[Stroke] = { SubTab = SubTab == true, Selected = false }
+            Stroke.Thickness = 1
+            Stroke.Enabled = true
+        end
+
+        function Themes:SelectTabStroke(Stroke, Selected)
+            Themes.TabStrokes[Stroke].Selected = Selected == true
+            Stroke.Enabled = Themes:IsTabStrokeOn(Stroke)
         end
 
         function Themes:SetTabOutline(Value)
             Themes.TabOutline = Value == true
-            for Stroke in pairs(Themes.TabStrokes) do
+            for Stroke in Themes.TabStrokes do
                 if Stroke.Parent then
-                    Stroke.Enabled = Themes.TabOutline
+                    Stroke.Enabled = Themes:IsTabStrokeOn(Stroke)
                 else
                     Themes.TabStrokes[Stroke] = nil
                 end
@@ -698,7 +711,7 @@ do
                     local Mode = Effect.Mode
                     Effect.Gradient.Enabled = Mode == "rainbow"
                     Effect.Glow.Enabled = Mode == "glow"
-                    Effect.Outline.Enabled = Mode == "outline" or Themes.TabOutline or not Themes.TabStrokes[Effect.Outline]
+                    Effect.Outline.Enabled = Mode == "outline" or Themes:IsTabStrokeOn(Effect.Outline)
                     Effect.Outline.Color = Mode == "outline" and Effect.SecondColor or Themes.Default.Outline.TextOut
 
                     if Mode == "rainbow" then
@@ -772,7 +785,7 @@ do
                     Effect.Glow:Destroy()
                     Effect.Gradient:Destroy()
                     Effect.Outline.Color = Themes.Default.Outline.TextOut
-                    Effect.Outline.Enabled = Themes.TabOutline or not Themes.TabStrokes[Effect.Outline]
+                    Effect.Outline.Enabled = Themes:IsTabStrokeOn(Effect.Outline)
                 end
 
                 Active[Effect] = true
@@ -1709,6 +1722,7 @@ do
                         Window.SelectedTab = Tab
                     end
                     TabTitle.TextColor3 = Selected and Theme.Text.Normal or Theme.Text.Unselected
+                    Themes:SelectTabStroke(TabTitleOutline, Selected)
 
                     if Selected then
                         if Tab.ContentTween then
@@ -1959,7 +1973,7 @@ do
                 TabTitleOutline.Name = "Outline"
                 TabTitleOutline.Color = Theme.Outline.TextOut
                 TabTitleOutline.Parent = TabTitle
-                Themes:AddTabStroke(TabTitleOutline)
+                Themes:AddTabStroke(TabTitleOutline, true)
 
                 local TabHit = Instance.new("TextButton")
                 TabHit.Name = "Hit"
@@ -2056,6 +2070,7 @@ do
                 function Tab:SetSelected(Selected)
                     Tab.Selected = Selected
                     TabTitle.TextColor3 = Selected and Theme.Text.Normal or Theme.Text.Unselected
+                    Themes:SelectTabStroke(TabTitleOutline, Selected)
 
                     if Tab.Content then
                         if Tab.ContentTween then
@@ -2605,6 +2620,7 @@ do
                 function Page:SetSelected(Selected)
                     Page.Selected = Selected
                     TabTitle.TextColor3 = Selected and Theme.Text.Normal or Theme.Text.Unselected
+                    Themes:SelectTabStroke(TabTitleOutline, Selected)
 
                     if not Selected or Multi.Selected == Page then
                         return
