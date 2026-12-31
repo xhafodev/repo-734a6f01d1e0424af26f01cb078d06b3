@@ -3911,12 +3911,20 @@ do
                 Layout.Wraps = false
                 Layout.Parent = Partners
 
-                return Panels.Main:Colorpicker({
+                local Holder = {
                     Window = Owner.Window,
                     Frame = Row,
                     Title = Title,
                     Partners = Partners
-                }, Settings)
+                }
+                local Colorpicker = Panels.Main:Colorpicker(Holder, Settings)
+
+                -- Another color on the same row
+                function Colorpicker:Colorpicker(Config)
+                    return Panels.Main:Colorpicker(Holder, Config)
+                end
+
+                return Colorpicker
             end
 
             function Panels.Main:Dropdown(Owner, Settings)
