@@ -127,6 +127,7 @@ do
         Themes.Roots = {}
         Themes.Bindings = {}
         Themes.Ignored = {}
+        Themes.IgnoredTrees = setmetatable({}, { __mode = "k" })
         Themes.Pickers = {}
         Themes.Listeners = {}
         Themes.Current = "default"
@@ -225,6 +226,11 @@ do
             Themes.Ignored[Object] = Value ~= false or nil
         end
 
+        -- For things in the menu that have colors of their own, like an esp drawn over the preview
+        function Themes:IgnoreTree(Object)
+            Themes.IgnoredTrees[Object] = true
+        end
+
         -- States change an object's color (toggled, selected), so the saved key only wins while it still matches
         function Themes:Resolve(Bindings, Slot, Color, Old, Candidates)
             local Saved = Bindings[Slot]
@@ -243,10 +249,18 @@ do
         function Themes:Apply(Old)
             local New = Themes:Snapshot()
 
+            local Skipped = {}
+            for Tree in Themes.IgnoredTrees do
+                Skipped[Tree] = true
+                for _, Object in Tree:GetDescendants() do
+                    Skipped[Object] = true
+                end
+            end
+
             for _, Root in ipairs(Themes.Roots) do
                 if Root and Root.Parent then
                     for _, Object in ipairs(Root:GetDescendants()) do
-                        if Themes.Ignored[Object] then
+                        if Themes.Ignored[Object] or Skipped[Object] then
                             continue
                         end
 
@@ -386,13 +400,14 @@ do
             makefolder(Root)
         end
 
-        --Fonts and themes are shared, configs and extensions belong to the game you are in
+        --Fonts and themes are shared by every game, configs and extensions belong to the game you are in
         local GameId = game.GameId ~= 0 and game.GameId or game.PlaceId
         local GameRoot = Root .. "/games/" .. string.format("%.0f", GameId)
 
         local Folders = {
             Fonts = Root .. "/Fonts",
-            Themes = Root .. "/Themes",
+            Themes = Root .. "/themes",
+            LastTheme = Root .. "/theme.txt",
             Game = GameRoot,
             Configs = GameRoot .. "/Configs",
             Extensions = GameRoot .. "/Extensions"
@@ -401,6 +416,15 @@ do
         for _, Path in ipairs({ Folders.Fonts, Folders.Themes, Root .. "/games", GameRoot, Folders.Configs, Folders.Extensions }) do
             if not isfolder(Path) then
                 makefolder(Path)
+                --Themes saved before the folder had this name come along
+                if Path == Folders.Themes and isfolder(Root .. "/Themes") then
+                    for _, File in listfiles(Root .. "/Themes") do
+                        local Item = File:match("([^/\\]+%.json)$")
+                        if Item and not isfile(Path .. "/" .. Item) then
+                            writefile(Path .. "/" .. Item, readfile(File))
+                        end
+                    end
+                end
             end
         end
 
@@ -609,6 +633,11 @@ do
                 Name = Config.Name,
                 Tabs = {}
             }
+
+            local Success, LastTheme = pcall(readfile, Assets.Folders.LastTheme)
+            if Success and type(LastTheme) == "string" and LastTheme ~= "" then
+                Library:Theme("Load", LastTheme)
+            end
 
             Window.Bind = Config.Keybind
             Flags["UI Bind"] = Window.Bind and Window.Bind.Name or nil
@@ -841,6 +870,12 @@ do
 
         -- Export returns the code for a theme. Import takes that code and returns the new theme's name,
         -- or false with "code", "name" or "exists" and the name it found.
+        -- The picked theme is kept in one file for every game, so it's back wherever the menu is opened next
+        local function KeepTheme(Name)
+            pcall(writefile, Assets.Folders.LastTheme, Name)
+            return true
+        end
+
         function Library:Theme(Action, Name)
             local Folder = Assets.Folders.Themes
 
@@ -891,7 +926,7 @@ do
             if Preset and Action == "Export" then
                 return ToThemeCode(Preset, Themes.Presets[Preset])
             elseif Preset then
-                return Action == "Load" and Themes:LoadPreset(Preset)
+                return Action == "Load" and Themes:LoadPreset(Preset) and KeepTheme(Preset)
             end
             if Name == "" or Name == "." or Name == ".." or Name:find('[<>:"/\\|%?%*%c]') then
                 return false
@@ -906,6 +941,7 @@ do
                 local Success = pcall(writefile, Path, HttpService:JSONEncode({ Version = 1, Colors = Colors }))
                 if Success then
                     Themes.Current = Name
+                    KeepTheme(Name)
                 end
                 return Success
             end
@@ -923,11 +959,19 @@ do
                 if Action == "Export" then
                     return ToThemeCode(Name, Data.Colors)
                 end
-                return Themes:LoadPalette(Data.Colors, Name)
+                return Themes:LoadPalette(Data.Colors, Name) and KeepTheme(Name)
             elseif Action == "Delete" then
+                if Themes.Current == Name then
+                    KeepTheme("default")
+                end
                 return (pcall(delfile, Path))
             end
             return false
+        end
+
+        -- Theme colors stay out of configs, those are per game and themes are the same everywhere
+        local function IsThemeFlag(Flag)
+            return type(Flag) == "string" and Flag:sub(1, 6) == "Theme_"
         end
 
         function Library:Config(Action, Method)
@@ -937,7 +981,7 @@ do
                 local List = {}
                 for Flag, Entry in pairs(Components) do
                     local Success, Value = pcall(Entry.Get)
-                    if Success and Value ~= nil then
+                    if Success and Value ~= nil and not IsThemeFlag(Flag) then
                         List[Flag] = Value
                     end
                 end
@@ -1004,7 +1048,7 @@ do
                 end
                 for Flag, Value in pairs(Values) do
                     local Entry = Components[Flag]
-                    if Entry and Entry.Set then
+                    if Entry and Entry.Set and not IsThemeFlag(Flag) then
                         pcall(Entry.Set, Value)
                     end
                 end
@@ -8615,11 +8659,12 @@ do
                                     if type(NewColor) == "string" then
                                         NewColor = Themes:FromHex(NewColor)
                                     end
-                                    if typeof(NewColor) == "Color3" then
-                                        Colorpicker:Set(NewColor)
-                                    end
+                                    -- The callback of Set also gets the alpha, so that goes first
                                     if type(Value.Alpha) == "number" then
                                         Colorpicker:SetAlpha(Value.Alpha, false)
+                                    end
+                                    if typeof(NewColor) == "Color3" then
+                                        Colorpicker:Set(NewColor)
                                     end
                                 elseif type(Value) == "string" then
                                     local NewColor = Themes:FromHex(Value)
