@@ -95,81 +95,34 @@ do
             { Key = "Text.Textbox", Name = "Placeholder" }
         }
 
-        Themes.Presets = {
-            ["Default"] = {
-                ["Accent"] = "#CCCCFF",
-                ["Backgrounds.First"] = "#222029",
-                ["Backgrounds.Second"] = "#1B191F",
-                ["Gradients.Normal"] = "#9A9A9A",
-                ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#3A3742",
-                ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#E6E5E9",
-                ["Text.Unselected"] = "#C8C7CB",
-                ["Text.Textbox"] = "#767678"
-            },
-            ["Default Dark"] = {
-                ["Accent"] = "#9191FF",
-                ["Backgrounds.First"] = "#222226",
-                ["Backgrounds.Second"] = "#17171A",
-                ["Gradients.Normal"] = "#A6A6AE",
-                ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#38383F",
-                ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#F2F2F7",
-                ["Text.Unselected"] = "#A3A3AF",
-                ["Text.Textbox"] = "#6C6C78"
-            },
-            ["primordial.dev"] = {
-                ["Accent"] = "#CF9BA6",
-                ["Backgrounds.First"] = "#222222",
-                ["Backgrounds.Second"] = "#171717",
-                ["Gradients.Normal"] = "#A6A6A6",
-                ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#323232",
-                ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#FFFFFF",
-                ["Text.Unselected"] = "#AFAFAF",
-                ["Text.Textbox"] = "#787878"
-            },
-            ["aimware"] = {
-                ["Accent"] = "#C82828",
-                ["Backgrounds.First"] = "#2A2A2A",
-                ["Backgrounds.Second"] = "#141414",
-                ["Gradients.Normal"] = "#A0A0A0",
-                ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#424242",
-                ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#FFFFFF",
-                ["Text.Unselected"] = "#B4B4B4",
-                ["Text.Textbox"] = "#787878"
-            },
-            ["onetap"] = {
-                ["Accent"] = "#E3B062",
-                ["Backgrounds.First"] = "#2D3039",
-                ["Backgrounds.Second"] = "#21242A",
-                ["Gradients.Normal"] = "#A6A6A6",
-                ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#40444F",
-                ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#FFFFFF",
-                ["Text.Unselected"] = "#A9ACB5",
-                ["Text.Textbox"] = "#747884"
-            },
-            ["chudvision"] = {
-                ["Accent"] = "#F06E1E",
-                ["Backgrounds.First"] = "#1F1F1F",
-                ["Backgrounds.Second"] = "#161616",
-                ["Gradients.Normal"] = "#A6A6A6",
-                ["Outline.Out"] = "#0D0D0D",
-                ["Outline.In"] = "#3E3E3E",
-                ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#CDCDCD",
-                ["Text.Unselected"] = "#9B9B9B",
-                ["Text.Textbox"] = "#707070"
-            }
-        }
-        Themes.Order = { "Default", "Default Dark", "primordial.dev", "aimware", "onetap", "chudvision" }
+        -- Built-in themes. Colors are listed in the same order as Themes.Fields
+        Themes.Presets = {}
+        Themes.Order = {}
+        for _, Preset in {
+            { "Default", "CCCCFF 222029 1B191F 9A9A9A 000000 3A3742 000000 E6E5E9 C8C7CB 767678" },
+            { "primordial", "CF9BA6 222222 171717 A6A6A6 000000 323232 000000 FFFFFF AFAFAF 787878" },
+            { "aimware", "C82828 2A2A2A 141414 A0A0A0 000000 424242 000000 FFFFFF B4B4B4 787878" },
+            { "onetap", "E3B062 2D3039 21242A A6A6A6 000000 40444F 000000 FFFFFF A9ACB5 747884" },
+            { "chudvision", "F06E1E 1F1F1F 161616 A6A6A6 0D0D0D 3E3E3E 000000 CDCDCD 9B9B9B 707070" },
+            { "gamesense", "9BBF38 171717 0C0C0C A0A0A0 000000 282828 000000 CDCDCD 9D9D9D 5C5C5C" },
+            { "neverlose", "0074E0 101012 0A0A0C B4B4B4 000000 1C1B1F 000000 EBEBEB A0A0A8 6E6E76" },
+            { "fatality", "FF1F64 1F1A3E 14102A A6A6A6 000000 423963 000000 F5F2FF 887DAD 665C8A" },
+            { "memesense", "E82243 1D1E22 121418 A6A6A6 000000 2F3035 000000 FFFFFF C4C6CA 737479" },
+            { "nixware", "3D66F2 1C1C1C 0B0B0B A6A6A6 000000 2E2E2E 000000 FFFFFF 969696 646464" },
+            { "plaguecheat", "5B86C6 1E1E1E 131313 A6A6A6 000000 323232 000000 FFFFFF C8C8C8 787878" },
+            { "legendware", "7E83DB 212121 151415 A6A6A6 000000 262737 000000 F4F4F4 A5A5AA 5C5C5F" },
+            { "millionware", "FF8B3E 191919 121212 B4B4B4 000000 2A2A2A 000000 E7E7E7 9B9B9B 6E6E6E" },
+            { "weave", "FF8B3B 0E0E10 0B0B0C B4B4B4 000000 232326 000000 DDDDDD 8C8C8D 565657" },
+            { "spirthack", "A01CFF 1A161F 110E15 A6A6A6 000000 352C40 000000 F0ECF5 AAA3B3 716A7A" }
+        } do
+            local Palette, Index = {}, 0
+            for Hex in Preset[2]:gmatch("%x+") do
+                Index = Index + 1
+                Palette[Themes.Fields[Index].Key] = "#" .. Hex
+            end
+            Themes.Presets[Preset[1]] = Palette
+            table.insert(Themes.Order, Preset[1])
+        end
 
         Themes.Roots = {}
         Themes.Bindings = {}
@@ -859,7 +812,11 @@ do
                 return Success and NewName, "file"
             end
 
-            if Action == "List" then
+            -- Default lists the built-in themes, Custom the saved ones, List both
+            if Action == "Default" then
+                return table.clone(Themes.Order)
+            end
+            if Action == "List" or Action == "Custom" then
                 local List = {}
                 local Success, Files = pcall(listfiles, Folder)
                 if Success and type(Files) == "table" then
@@ -871,6 +828,9 @@ do
                     end
                 end
                 table.sort(List)
+                if Action == "Custom" then
+                    return List
+                end
                 for Index, Preset in ipairs(Themes.Order) do
                     table.insert(List, Index, Preset)
                 end
@@ -6313,6 +6273,11 @@ do
                     return List.Value
                 end
 
+                function List:Clear()
+                    List.SelectedIndex = 0
+                    List:Refresh(false)
+                end
+
                 function List:SetItems(NewItems)
                     local Previous = List.Value
                     local Old = Options
@@ -6363,6 +6328,11 @@ do
                 end
 
                 List:Refresh(false)
+
+                -- A highlight that is still animating would end on the old theme's color
+                Row.Destroying:Connect(Themes:OnChange(function()
+                    List:Refresh(false)
+                end))
 
                 if Settings.Flag then
                     Components[Settings.Flag] = {
