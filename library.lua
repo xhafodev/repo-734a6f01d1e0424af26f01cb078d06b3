@@ -26,6 +26,93 @@ local CurrentCamera = Workspace.CurrentCamera
 local Mouse = LocalPlayer:GetMouse()
 
 
+--Input
+-- Every slider and picker wants to know about the mouse. They share one connection each, and moving or scrolling
+-- only reaches them while something is held. All of it is gone with the last window
+local InputHub = { Held = false, Windows = 0, Connections = {} }
+do
+    local function List()
+        local Callbacks = {}
+        return {
+            Callbacks = Callbacks,
+            Connect = function(_, Callback)
+                table.insert(Callbacks, Callback)
+                return {
+                    Disconnect = function()
+                        local Index = table.find(Callbacks, Callback)
+                        if Index then
+                            table.remove(Callbacks, Index)
+                        end
+                    end
+                }
+            end
+        }
+    end
+
+    InputHub.Began = List()
+    InputHub.Changed = List()
+    InputHub.Ended = List()
+    InputHub.Wheel = List()
+
+    local function IsPress(Input)
+        return Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
+    end
+
+    -- The newest one goes first, like it does for the connections of a signal
+    local function Fire(Callbacks, ...)
+        for Index = #Callbacks, 1, -1 do
+            if Callbacks[Index] then
+                task.spawn(Callbacks[Index], ...)
+            end
+        end
+    end
+
+    function InputHub:Keep(Connection)
+        table.insert(self.Connections, Connection)
+        return Connection
+    end
+
+    function InputHub:Start(ScreenGui)
+        self.Windows = self.Windows + 1
+        if self.Windows == 1 then
+            self:Keep(UserInputService.InputBegan:Connect(function(Input, Processed)
+                if IsPress(Input) then
+                    self.Held = true
+                end
+                Fire(self.Began.Callbacks, Input, Processed)
+            end))
+            self:Keep(UserInputService.InputChanged:Connect(function(Input, Processed)
+                if Input.UserInputType == Enum.UserInputType.MouseWheel then
+                    Fire(self.Wheel.Callbacks, Input, Processed)
+                elseif self.Held then
+                    Fire(self.Changed.Callbacks, Input, Processed)
+                end
+            end))
+            self:Keep(UserInputService.InputEnded:Connect(function(Input, Processed)
+                Fire(self.Ended.Callbacks, Input, Processed)
+                if IsPress(Input) then
+                    self.Held = false
+                end
+            end))
+        end
+
+        ScreenGui.Destroying:Connect(function()
+            self.Windows = self.Windows - 1
+            if self.Windows > 0 then
+                return
+            end
+            for _, Connection in self.Connections do
+                Connection:Disconnect()
+            end
+            table.clear(self.Connections)
+            for _, Name in { "Began", "Changed", "Ended", "Wheel" } do
+                table.clear(self[Name].Callbacks)
+            end
+        end)
+    end
+end
+
+
 --Other
 pcall(function()
     ContentProvider:PreloadAsync({ "rbxassetid://115575573858247" }) -- Dropdown icon
@@ -627,6 +714,22 @@ do
             end)
         end
 
+        -- Scrolling moves everything in a column, hidden rows too. What's closed waits in a hidden frame outside of it
+        function Library:Park(Window, Object)
+            local Parked = Window.Parked
+            if not Parked then
+                Parked = Instance.new("Frame")
+                Parked.Name = "Parked"
+                Parked.BackgroundTransparency = 1
+                Parked.BorderSizePixel = 0
+                Parked.Size = UDim2.fromOffset(250, 0)
+                Parked.Visible = false
+                Parked.Parent = Window.ScreenGui
+                Window.Parked = Parked
+            end
+            Object.Parent = Parked
+        end
+
         function Library:Window(Config)
             local Window = {
                 Config = Config,
@@ -1157,6 +1260,7 @@ do
                 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
                 ScreenGui.DisplayOrder = 2147483647
                 ScreenGui.Parent = ScreenGuiParent
+                InputHub:Start(ScreenGui)
 
 
                 --Main menu
@@ -1478,7 +1582,7 @@ do
                 local dragStart, startPos
                 local DragTween
 
-                UserInputService.InputBegan:Connect(function(Input, Processed)
+                InputHub.Began:Connect(function(Input, Processed)
                     if Processed then
                         return
                     end
@@ -1500,7 +1604,7 @@ do
                     end
                 end)
 
-                UserInputService.InputChanged:Connect(function(Input)
+                InputHub.Changed:Connect(function(Input)
                     if dragging and (Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch) then
                         local delta = Input.Position - dragStart
 
@@ -1514,7 +1618,7 @@ do
                     end
                 end)
 
-                UserInputService.InputEnded:Connect(function(Input)
+                InputHub.Ended:Connect(function(Input)
                     if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                         dragging = false
                     end
@@ -1526,7 +1630,7 @@ do
                 local MenuTween
                 local MenuTweens = {}
 
-                UserInputService.InputBegan:Connect(function(Input, Processed)
+                InputHub.Began:Connect(function(Input, Processed)
                     if Processed then
                         return
                     end
@@ -1590,11 +1694,11 @@ do
                 Window.SubtabLayoutAnimating = false
                 Window.SubtabLayoutToken = 0
 
-                RunService.RenderStepped:Connect(function()
+                InputHub:Keep(RunService.RenderStepped:Connect(function()
                     if Window.SubtabLayoutAnimating then
                         Panels.Main:SyncSidebarSelection(Window, false)
                     end
-                end)
+                end))
             end
 
             function Panels.Main:SyncSidebarSelection(Window, Animate)
@@ -2596,7 +2700,7 @@ do
                 PageElements.Position = UDim2.fromOffset(0, 32)
                 PageElements.Size = UDim2.new(1, 0, 0, 0)
                 PageElements.Visible = false
-                PageElements.Parent = Multi.Frame
+                Library:Park(Multi.Window, PageElements)
 
                 local PageLayout = Instance.new("UIListLayout")
                 PageLayout.FillDirection = Enum.FillDirection.Vertical
@@ -2742,11 +2846,13 @@ do
                         Previous.FadeTween.Completed:Connect(function()
                             if Multi.Selected ~= Previous then
                                 Previous.Elements.Visible = false
+                                Library:Park(Multi.Window, Previous.Elements)
                             end
                         end)
                     end
 
                     if Page.FadeTween then Page.FadeTween:Cancel() end
+                    PageElements.Parent = Multi.Frame
                     PageElements.Visible = true
                     PageElements.GroupTransparency = 1
 
@@ -2854,7 +2960,7 @@ do
                 Content.BackgroundTransparency = 1
                 Content.BorderSizePixel = 0
                 Content.Size = UDim2.new(1, 0, 0, 0)
-                Content.Parent = Clip
+                Library:Park(Owner.Window, Content)
 
                 local Trunk = Instance.new("Frame")
                 Trunk.Name = "Trunk"
@@ -2989,6 +3095,7 @@ do
                     end
 
                     if Value then
+                        Content.Parent = Clip
                         Clip.Visible = true
                         Expand:Refresh()
                         if Instant then
@@ -3014,6 +3121,7 @@ do
                     if Instant then
                         Clip.Size = UDim2.new(1, 0, 0, 0)
                         Clip.Visible = false
+                        Library:Park(Expand.Window, Content)
                         return
                     end
 
@@ -3023,6 +3131,7 @@ do
                     Expand.Tween.Completed:Connect(function()
                         if Expand.Cycle == Cycle and not Expand.Open then
                             Clip.Visible = false
+                            Library:Park(Expand.Window, Content)
                         end
                     end)
                 end
@@ -3479,7 +3588,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputBegan:Connect(function(Input)
+                    InputHub.Began:Connect(function(Input)
                         if not KeyMenu.Visible or Panels.Main.CurrentKeybind ~= Toggle then
                             return
                         end
@@ -3513,7 +3622,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputBegan:Connect(function(Input, Processed)
+                    InputHub.Began:Connect(function(Input, Processed)
                         if Toggle.Listening then
                             if Input.UserInputType == Enum.UserInputType.Keyboard then
                                 Toggle:SetKeybind(Input.KeyCode ~= Enum.KeyCode.Escape and Input.KeyCode or nil)
@@ -3538,7 +3647,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputEnded:Connect(function(Input)
+                    InputHub.Ended:Connect(function(Input)
                         if not Toggle.KeyDown then
                             return
                         end
@@ -3560,7 +3669,7 @@ do
                         end
                     end)
 
-                    UserInputService.WindowFocusReleased:Connect(function()
+                    InputHub:Keep(UserInputService.WindowFocusReleased:Connect(function()
                         if not Toggle.KeyDown then
                             return
                         end
@@ -3568,7 +3677,7 @@ do
                         if Toggle.Mode == "Hold" then
                             Toggle:Set(false)
                         end
-                    end)
+                    end))
                 end
 
                 if ShowKeybind and Owner.Window.Keybinds then
@@ -3811,7 +3920,7 @@ do
                     Keybind:Refresh()
                 end)
 
-                UserInputService.InputBegan:Connect(function(Input)
+                InputHub.Began:Connect(function(Input)
                     if not Keybind.Listening or Input.UserInputType ~= Enum.UserInputType.Keyboard then
                         return
                     end
@@ -4690,7 +4799,7 @@ do
                     end
                 end)
 
-                UserInputService.InputBegan:Connect(function(Input)
+                InputHub.Began:Connect(function(Input)
                     if not Panel.Visible or Panels.Main.CurrentDropdown ~= Dropdown then
                         return
                     end
@@ -4830,7 +4939,7 @@ do
                 end)
             end
 
-            UserInputService.InputBegan:Connect(function(InputObject)
+            InputHub.Began:Connect(function(InputObject)
                 if InputObject.KeyCode ~= Enum.KeyCode.A then
                     return
                 end
@@ -6190,7 +6299,7 @@ do
                     Caret.BackgroundTransparency = HasSelection and 0 or CaretTransparency(os.clock() - BlinkReset)
                 end)
 
-                TabConnection = UserInputService.InputBegan:Connect(function(InputObject)
+                TabConnection = InputHub.Began:Connect(function(InputObject)
                     if not Row.Parent or not Input:IsFocused() then
                         return
                     end
@@ -7169,7 +7278,7 @@ do
                     end
                 end)
 
-                UserInputService.InputBegan:Connect(function(Input)
+                InputHub.Began:Connect(function(Input)
                     if not Popup.Visible or Panels.Main.CurrentSliderInput ~= Slider then
                         return
                     end
@@ -7208,7 +7317,7 @@ do
                     Slider:Set(Min + Fraction * (Max - Min))
                 end)
 
-                UserInputService.InputChanged:Connect(function(Input)
+                InputHub.Changed:Connect(function(Input)
                     if not Dragging or (Input.UserInputType ~= Enum.UserInputType.MouseMovement and Input.UserInputType ~= Enum.UserInputType.Touch) then
                         return
                     end
@@ -7217,7 +7326,7 @@ do
                     Slider:Set(Min + Fraction * (Max - Min))
                 end)
 
-                UserInputService.InputEnded:Connect(function(Input)
+                InputHub.Ended:Connect(function(Input)
                     if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                         Dragging = false
                     end
@@ -7713,7 +7822,7 @@ do
                     end
                 end)
 
-                UserInputService.InputBegan:Connect(function(Input)
+                InputHub.Began:Connect(function(Input)
                     if not Popup.Visible or Panels.Main.CurrentSliderInput ~= Slider then
                         return
                     end
@@ -7756,7 +7865,7 @@ do
                     Slider:Slide(Fraction)
                 end)
 
-                UserInputService.InputChanged:Connect(function(Input)
+                InputHub.Changed:Connect(function(Input)
                     if Dragging == 0 or (Input.UserInputType ~= Enum.UserInputType.MouseMovement and Input.UserInputType ~= Enum.UserInputType.Touch) then
                         return
                     end
@@ -7765,7 +7874,7 @@ do
                     Slider:Slide(Fraction)
                 end)
 
-                UserInputService.InputEnded:Connect(function(Input)
+                InputHub.Ended:Connect(function(Input)
                     if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                         Dragging = 0
                     end
@@ -8560,7 +8669,7 @@ do
                         Colorpicker:SetAlpha((Input.Position.X - AlphaBar.AbsolutePosition.X) / math.max(AlphaBar.AbsoluteSize.X, 1))
                     end)
 
-                    UserInputService.InputChanged:Connect(function(Input)
+                    InputHub.Changed:Connect(function(Input)
                         if Input.UserInputType ~= Enum.UserInputType.MouseMovement and Input.UserInputType ~= Enum.UserInputType.Touch then
                             return
                         end
@@ -8581,7 +8690,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputEnded:Connect(function(Input)
+                    InputHub.Ended:Connect(function(Input)
                         if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                             MovingField, MovingHue, MovingAlpha = false, false, false
                         end
@@ -8603,7 +8712,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputBegan:Connect(function(Input)
+                    InputHub.Began:Connect(function(Input)
                         if not Popup.Visible or Panels.Main.CurrentColorpicker ~= Colorpicker then
                             return
                         end
@@ -8630,7 +8739,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputBegan:Connect(function(Input)
+                    InputHub.Began:Connect(function(Input)
                         if not Context.Visible or Panels.Main.CurrentContext ~= Colorpicker then
                             return
                         end
@@ -8858,7 +8967,7 @@ do
                         end)
                     end
 
-                    LocalPlayer.CharacterAdded:Connect(function(Character)
+                    InputHub:Keep(LocalPlayer.CharacterAdded:Connect(function(Character)
                         task.spawn(function()
                             local Humanoid = Character:WaitForChild("Humanoid", 10)
                             local Root = Character:WaitForChild("HumanoidRootPart", 10)
@@ -8867,7 +8976,7 @@ do
                                 SetModel(Character)
                             end
                         end)
-                    end)
+                    end))
 
                     local RotationX, RotationY = 0, math.pi
                     local TargetX, TargetY = 0, math.pi
@@ -8890,6 +8999,17 @@ do
                         return Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch
                     end
 
+                    local function IsShown()
+                        local Object = Wrapper
+                        while Object and not Object:IsA("ScreenGui") do
+                            if Object:IsA("GuiObject") and not Object.Visible then
+                                return false
+                            end
+                            Object = Object.Parent
+                        end
+                        return Object ~= nil and Object.Enabled
+                    end
+
                     local function IsInsideViewport(Position)
                         local ViewportPosition = Viewport.AbsolutePosition
                         local ViewportSize = Viewport.AbsoluteSize
@@ -8897,7 +9017,7 @@ do
                             and Position.Y >= ViewportPosition.Y and Position.Y <= ViewportPosition.Y + ViewportSize.Y
                     end
 
-                    UserInputService.InputChanged:Connect(function(Input)
+                    InputHub.Changed:Connect(function(Input)
                         if Dragging and (Input.UserInputType == Enum.UserInputType.MouseMovement or Input.UserInputType == Enum.UserInputType.Touch) then
                             local X, Y = Input.Position.X, Input.Position.Y
 
@@ -8905,7 +9025,11 @@ do
                             TargetX = math.clamp(TargetX - (Y - LastY) * DragSensitivity, -math.pi / 2 + 0.1, math.pi / 2 - 0.1)
 
                             LastX, LastY = X, Y
-                        elseif Input.UserInputType == Enum.UserInputType.MouseWheel and IsInsideViewport(Input.Position) then
+                        end
+                    end)
+
+                    InputHub.Wheel:Connect(function(Input)
+                        if IsShown() and IsInsideViewport(Input.Position) then
                             Distance = math.clamp(Distance - Input.Position.Z * 1.5, 3, 40)
                         end
                     end)
@@ -8931,7 +9055,7 @@ do
                         LastX, LastY = Input.Position.X, Input.Position.Y
                     end)
 
-                    UserInputService.InputEnded:Connect(function(Input)
+                    InputHub.Ended:Connect(function(Input)
                         if not IsPress(Input) or not Dragging then
                             return
                         end
@@ -8963,8 +9087,8 @@ do
                         end)
                     end)
 
-                    RunService.RenderStepped:Connect(function(Delta)
-                        if not (Camera and Model and Model.PrimaryPart) then
+                    InputHub:Keep(RunService.RenderStepped:Connect(function(Delta)
+                        if not (Camera and Model and Model.PrimaryPart) or not IsShown() then
                             return
                         end
 
@@ -8987,7 +9111,7 @@ do
                         local CamCF = CFrame.new(Center) * Rotation * CFrame.new(0, 0, Distance)
 
                         Camera.CFrame = CFrame.lookAt(CamCF.Position, Center + Vector3.new(0, -0.5, 0))
-                    end)
+                    end))
 
                     return {
                         Frame = Wrapper,
@@ -9215,7 +9339,7 @@ do
                     end
 
                     local Frames, Elapsed = 0, 0
-                    RunService.RenderStepped:Connect(function(Delta)
+                    InputHub:Keep(RunService.RenderStepped:Connect(function(Delta)
                         Frames = Frames + 1
                         Elapsed = Elapsed + Delta
 
@@ -9233,7 +9357,7 @@ do
                         PingLabel.Text = '<font color="#c0e600">' .. Ping .. '</font> ms'
                         PlayersLabel.Text = #Players:GetPlayers() .. "/" .. Players.MaxPlayers .. " players"
                         Frames, Elapsed = 0, 0
-                    end)
+                    end))
 
                     local Watermark = {
                         Frame = Root,
@@ -9341,7 +9465,7 @@ do
                     local Dragging = false
                     local DragStart, StartPosition
 
-                    UserInputService.InputBegan:Connect(function(Input, Processed)
+                    InputHub.Began:Connect(function(Input, Processed)
                         if Processed then
                             return
                         end
@@ -9364,7 +9488,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputChanged:Connect(function(Input)
+                    InputHub.Changed:Connect(function(Input)
                         if not Dragging or (Input.UserInputType ~= Enum.UserInputType.MouseMovement and Input.UserInputType ~= Enum.UserInputType.Touch) then
                             return
                         end
@@ -9384,7 +9508,7 @@ do
                         })
                     end)
 
-                    UserInputService.InputEnded:Connect(function(Input)
+                    InputHub.Ended:Connect(function(Input)
                         if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                             Dragging = false
                         end
@@ -9837,7 +9961,7 @@ do
                     local Dragging = false
                     local DragStart, StartPosition
 
-                    UserInputService.InputBegan:Connect(function(Input, Processed)
+                    InputHub.Began:Connect(function(Input, Processed)
                         if Processed then
                             return
                         end
@@ -9860,7 +9984,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputChanged:Connect(function(Input)
+                    InputHub.Changed:Connect(function(Input)
                         if not Dragging or (Input.UserInputType ~= Enum.UserInputType.MouseMovement and Input.UserInputType ~= Enum.UserInputType.Touch) then
                             return
                         end
@@ -9880,7 +10004,7 @@ do
                         })
                     end)
 
-                    UserInputService.InputEnded:Connect(function(Input)
+                    InputHub.Ended:Connect(function(Input)
                         if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                             Dragging = false
                         end
@@ -10175,7 +10299,7 @@ do
 
                     local DragStart, StartPosition
 
-                    UserInputService.InputBegan:Connect(function(Input, Processed)
+                    InputHub.Began:Connect(function(Input, Processed)
                         local Sample = Notifications.Sample
                         if Processed or not Sample then
                             return
@@ -10193,7 +10317,7 @@ do
                         end
                     end)
 
-                    UserInputService.InputChanged:Connect(function(Input)
+                    InputHub.Changed:Connect(function(Input)
                         if not DragStart or (Input.UserInputType ~= Enum.UserInputType.MouseMovement and Input.UserInputType ~= Enum.UserInputType.Touch) then
                             return
                         end
@@ -10202,7 +10326,7 @@ do
                         Notifications:Layout(true)
                     end)
 
-                    UserInputService.InputEnded:Connect(function(Input)
+                    InputHub.Ended:Connect(function(Input)
                         if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                             DragStart = nil
                         end
