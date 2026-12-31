@@ -53,31 +53,31 @@ do
     do
         Themes = {
             Default = {
-                Accent = Color3.fromRGB(145, 145, 255),
+                Accent = Color3.fromRGB(204, 204, 255),
 
 
                 Backgrounds = {
-                    First = Color3.fromRGB(34, 34, 38),
-                    Second = Color3.fromRGB(23, 23, 26)
+                    First = Color3.fromRGB(34, 32, 41),
+                    Second = Color3.fromRGB(27, 25, 31)
                 },
 
 
                 Gradients = {
-                    Normal = Color3.fromRGB(166, 166, 174),
+                    Normal = Color3.fromRGB(154, 154, 154),
                 },
 
 
                 Outline = {
                     Out = Color3.fromRGB(0, 0, 0),
-                    In = Color3.fromRGB(56, 56, 63),
+                    In = Color3.fromRGB(58, 55, 66),
                     TextOut = Color3.fromRGB(0, 0, 0)
                 },
 
 
                 Text = {
-                    Normal = Color3.fromRGB(242, 242, 247),
-                    Unselected = Color3.fromRGB(163, 163, 175),
-                    Textbox = Color3.fromRGB(108, 108, 120)
+                    Normal = Color3.fromRGB(230, 229, 233),
+                    Unselected = Color3.fromRGB(200, 199, 203),
+                    Textbox = Color3.fromRGB(118, 118, 120)
                 },
             }
         }
@@ -96,21 +96,7 @@ do
         }
 
         Themes.Presets = {
-            ["Default Dark"] = {
-                TabOutline = false,
-                ["Accent"] = "#9191FF",
-                ["Backgrounds.First"] = "#222226",
-                ["Backgrounds.Second"] = "#17171A",
-                ["Gradients.Normal"] = "#A6A6AE",
-                ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#38383F",
-                ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#F2F2F7",
-                ["Text.Unselected"] = "#A3A3AF",
-                ["Text.Textbox"] = "#6C6C78"
-            },
-            ["Default OG"] = {
-                TabOutline = true,
+            ["Default"] = {
                 ["Accent"] = "#CCCCFF",
                 ["Backgrounds.First"] = "#222029",
                 ["Backgrounds.Second"] = "#1B191F",
@@ -121,47 +107,28 @@ do
                 ["Text.Normal"] = "#E6E5E9",
                 ["Text.Unselected"] = "#C8C7CB",
                 ["Text.Textbox"] = "#767678"
+            },
+            ["Default Dark"] = {
+                ["Accent"] = "#9191FF",
+                ["Backgrounds.First"] = "#222226",
+                ["Backgrounds.Second"] = "#17171A",
+                ["Gradients.Normal"] = "#A6A6AE",
+                ["Outline.Out"] = "#000000",
+                ["Outline.In"] = "#38383F",
+                ["Outline.TextOut"] = "#000000",
+                ["Text.Normal"] = "#F2F2F7",
+                ["Text.Unselected"] = "#A3A3AF",
+                ["Text.Textbox"] = "#6C6C78"
             }
         }
-        Themes.Order = { "Default Dark", "Default OG" }
-        Themes.TabOutline = false
-        Themes.TabStrokes = {}
-
-        -- Subtabs and inactive tabs always keep a 1px outline on their letters.
-        -- TabOutline adds it to the selected tab as well.
-        function Themes:IsTabStrokeOn(Stroke)
-            local State = Themes.TabStrokes[Stroke]
-            return State == nil or State.SubTab or not State.Selected or Themes.TabOutline
-        end
-
-        function Themes:AddTabStroke(Stroke, SubTab)
-            Themes.TabStrokes[Stroke] = { SubTab = SubTab == true, Selected = false }
-            Stroke.Thickness = 1
-            Stroke.Enabled = true
-        end
-
-        function Themes:SelectTabStroke(Stroke, Selected)
-            Themes.TabStrokes[Stroke].Selected = Selected == true
-            Stroke.Enabled = Themes:IsTabStrokeOn(Stroke)
-        end
-
-        function Themes:SetTabOutline(Value)
-            Themes.TabOutline = Value == true
-            for Stroke in Themes.TabStrokes do
-                if Stroke.Parent then
-                    Stroke.Enabled = Themes:IsTabStrokeOn(Stroke)
-                else
-                    Themes.TabStrokes[Stroke] = nil
-                end
-            end
-        end
+        Themes.Order = { "Default", "Default Dark" }
 
         Themes.Roots = {}
         Themes.Bindings = {}
         Themes.Ignored = {}
         Themes.Pickers = {}
         Themes.Listeners = {}
-        Themes.Current = "Default Dark"
+        Themes.Current = "Default"
 
         function Themes:OnChange(Callback)
             if type(Callback) ~= "function" then
@@ -384,7 +351,6 @@ do
                     Themes:Set(Field.Key, Color)
                 end
             end
-            Themes:SetTabOutline(Palette.TabOutline)
             Themes.Current = Name
             Themes:Apply(Old)
             return true
@@ -594,15 +560,6 @@ do
                 Tabs = {}
             }
 
-            Components["Theme_TabOutline"] = {
-                Get = function()
-                    return Themes.TabOutline
-                end,
-                Set = function(Value)
-                    Themes:SetTabOutline(Value)
-                end
-            }
-
             Window.Bind = Config.Keybind
             Flags["UI Bind"] = Window.Bind and Window.Bind.Name or nil
 
@@ -711,7 +668,6 @@ do
                     local Mode = Effect.Mode
                     Effect.Gradient.Enabled = Mode == "rainbow"
                     Effect.Glow.Enabled = Mode == "glow"
-                    Effect.Outline.Enabled = Mode == "outline" or Themes:IsTabStrokeOn(Effect.Outline)
                     Effect.Outline.Color = Mode == "outline" and Effect.SecondColor or Themes.Default.Outline.TextOut
 
                     if Mode == "rainbow" then
@@ -785,7 +741,6 @@ do
                     Effect.Glow:Destroy()
                     Effect.Gradient:Destroy()
                     Effect.Outline.Color = Themes.Default.Outline.TextOut
-                    Effect.Outline.Enabled = Themes:IsTabStrokeOn(Effect.Outline)
                 end
 
                 Active[Effect] = true
@@ -806,8 +761,55 @@ do
             end
         end
 
+        -- Theme code is plain text: "--theme name" first, then one color per line. It is only read, never run.
+        local function ToThemeCode(Name, Palette)
+            local Lines = { "--" .. Name }
+            for _, Field in Themes.Fields do
+                local Color = Themes:FromHex(Palette[Field.Key]) or Themes:FromHex(Themes.Presets.Default[Field.Key])
+                table.insert(Lines, string.format('%s = "#%s"', Field.Key, Themes:Hex(Color)))
+            end
+            return table.concat(Lines, "\n")
+        end
+
+        local function FromThemeCode(Code)
+            local Name = Code:match("^%s*%-%-+[ \t]*([^\r\n]*)")
+            Name = Name and Name:match("^(.-)%s*$")
+
+            local Found = {}
+            for Key, Hex in Code:gmatch('([%a%.]+)["%]%s]*[=:]%s*"?#(%x%x%x%x%x%x)') do
+                Found[Key:lower()] = "#" .. Hex:upper()
+            end
+
+            local Palette, Count = {}, 0
+            for _, Field in Themes.Fields do
+                local Hex = Found[Field.Key:lower()]
+                Count = Count + (Hex and 1 or 0)
+                Palette[Field.Key] = Hex or Themes.Presets.Default[Field.Key]
+            end
+            return Name, Count > 0 and Palette or nil
+        end
+
+        -- Export returns the code for a theme. Import takes that code and returns the new theme's name,
+        -- or false with "code", "name" or "exists" and the name it found.
         function Library:Theme(Action, Name)
             local Folder = Assets.Folders.Themes
+
+            if Action == "Import" then
+                local NewName, Palette = FromThemeCode(tostring(Name or ""))
+                if not Palette then
+                    return false, "code"
+                end
+                if not NewName or NewName == "" or NewName == "." or NewName == ".." or NewName:find('[<>:"/\\|%?%*%c]') then
+                    return false, "name"
+                end
+                for _, Existing in Library:Theme("List") do
+                    if Existing:lower() == NewName:lower() then
+                        return false, "exists", Existing
+                    end
+                end
+                local Success = pcall(writefile, Folder .. "/" .. NewName .. ".json", HttpService:JSONEncode({ Version = 1, Colors = Palette }))
+                return Success and NewName, "file"
+            end
 
             if Action == "List" then
                 local List = {}
@@ -829,7 +831,9 @@ do
 
             Name = tostring(Name or ""):match("^%s*(.-)%s*$")
             local Preset = Library:IsDefaultTheme(Name)
-            if Preset then
+            if Preset and Action == "Export" then
+                return ToThemeCode(Preset, Themes.Presets[Preset])
+            elseif Preset then
                 return Action == "Load" and Themes:LoadPreset(Preset)
             end
             if Name == "" or Name == "." or Name == ".." or Name:find('[<>:"/\\|%?%*%c]') then
@@ -838,7 +842,7 @@ do
 
             local Path = Folder .. "/" .. Name .. ".json"
             if Action == "Save" then
-                local Colors = { TabOutline = Themes.TabOutline }
+                local Colors = {}
                 for _, Field in ipairs(Themes.Fields) do
                     Colors[Field.Key] = "#" .. Themes:Hex(Themes:Get(Field.Key))
                 end
@@ -852,11 +856,17 @@ do
             if not isfile(Path) then
                 return false
             end
-            if Action == "Load" then
+            if Action == "Load" or Action == "Export" then
                 local Success, Data = pcall(function()
                     return HttpService:JSONDecode(readfile(Path))
                 end)
-                return Success and type(Data) == "table" and Themes:LoadPalette(Data.Colors, Name)
+                if not Success or type(Data) ~= "table" or type(Data.Colors) ~= "table" then
+                    return false
+                end
+                if Action == "Export" then
+                    return ToThemeCode(Name, Data.Colors)
+                end
+                return Themes:LoadPalette(Data.Colors, Name)
             elseif Action == "Delete" then
                 return (pcall(delfile, Path))
             end
@@ -1053,7 +1063,7 @@ do
                 MainMenu.Name = "Main menu"
                 MainMenu.AnchorPoint = Vector2.new(0.5, 0.5)
                 MainMenu.Position = UDim2.fromScale(0.5, 0.5)
-                MainMenu.Size = UDim2.fromOffset(710, 640)
+                MainMenu.Size = UDim2.fromOffset(672, 606)
                 MainMenu.BorderSizePixel = 0
                 MainMenu.BackgroundColor3 = Theme.Backgrounds.First
                 MainMenu.GroupTransparency = 0
@@ -1685,7 +1695,6 @@ do
                 TabTitleOutline.Name = "Outline"
                 TabTitleOutline.Color = Theme.Outline.TextOut
                 TabTitleOutline.Parent = TabTitle
-                Themes:AddTabStroke(TabTitleOutline)
 
                 local TabHit = Instance.new("TextButton")
                 TabHit.Name = "Hit"
@@ -1722,7 +1731,6 @@ do
                         Window.SelectedTab = Tab
                     end
                     TabTitle.TextColor3 = Selected and Theme.Text.Normal or Theme.Text.Unselected
-                    Themes:SelectTabStroke(TabTitleOutline, Selected)
 
                     if Selected then
                         if Tab.ContentTween then
@@ -1973,7 +1981,6 @@ do
                 TabTitleOutline.Name = "Outline"
                 TabTitleOutline.Color = Theme.Outline.TextOut
                 TabTitleOutline.Parent = TabTitle
-                Themes:AddTabStroke(TabTitleOutline, true)
 
                 local TabHit = Instance.new("TextButton")
                 TabHit.Name = "Hit"
@@ -2070,7 +2077,6 @@ do
                 function Tab:SetSelected(Selected)
                     Tab.Selected = Selected
                     TabTitle.TextColor3 = Selected and Theme.Text.Normal or Theme.Text.Unselected
-                    Themes:SelectTabStroke(TabTitleOutline, Selected)
 
                     if Tab.Content then
                         if Tab.ContentTween then
@@ -2529,7 +2535,6 @@ do
                 TabTitleOutline.Name = "Outline"
                 TabTitleOutline.Color = Theme.Outline.TextOut
                 TabTitleOutline.Parent = TabTitle
-                Themes:AddTabStroke(TabTitleOutline)
 
                 local TabHit = Instance.new("TextButton")
                 TabHit.Name = "Hit"
@@ -2620,7 +2625,6 @@ do
                 function Page:SetSelected(Selected)
                     Page.Selected = Selected
                     TabTitle.TextColor3 = Selected and Theme.Text.Normal or Theme.Text.Unselected
-                    Themes:SelectTabStroke(TabTitleOutline, Selected)
 
                     if not Selected or Multi.Selected == Page then
                         return
@@ -4453,6 +4457,369 @@ do
                 return Dropdown
             end
 
+            -- Shared typing visuals for single line boxes: gliding caret, letters that fade in,
+            -- a selection highlight, and scrolling when the text is wider than the box.
+            -- The real TextBox stays underneath and handles all input, its own text is hidden.
+            local TextInputs = setmetatable({}, { __mode = "k" })
+            local MeasureCache = {}
+            local MeasureCount = 0
+
+            local function MeasureText(Text, FontFace, TextSize)
+                if Text == "" then
+                    return 0
+                end
+
+                local Key = TextSize .. FontFace.Family .. FontFace.Weight.Value .. ":" .. Text
+                local Cached = MeasureCache[Key]
+                if Cached then
+                    return Cached
+                end
+
+                local Params = Instance.new("GetTextBoundsParams")
+                Params.Font = FontFace
+                Params.Size = TextSize
+                Params.Width = 1000000
+                Params.Text = Text .. "|"
+                local Success, Bounds = pcall(TextService.GetTextBoundsAsync, TextService, Params)
+                Params.Text = "|"
+                local EndSuccess, EndBounds = pcall(TextService.GetTextBoundsAsync, TextService, Params)
+                Params:Destroy()
+                if not (Success and EndSuccess) then
+                    return #Text * TextSize * 0.5
+                end
+
+                if MeasureCount > 500 then
+                    table.clear(MeasureCache)
+                    MeasureCount = 0
+                end
+                local Width = Bounds.X - EndBounds.X
+                MeasureCache[Key] = Width
+                MeasureCount = MeasureCount + 1
+                return Width
+            end
+
+            local function GetWordAt(Text, Cursor)
+                local From, To = Cursor, Cursor
+                while From > 1 and Text:sub(From - 1, From - 1):match("[%w_\128-\255]") do
+                    From = From - 1
+                end
+                while To <= #Text and Text:sub(To, To):match("[%w_\128-\255]") do
+                    To = To + 1
+                end
+                return From, To
+            end
+
+            local function SelectRange(Input, From, To)
+                Input.CursorPosition = To
+                Input.SelectionStart = From
+            end
+
+            local function CaretTransparency(Idle)
+                if Idle < 0.45 then
+                    return 0
+                end
+                return (1 - math.cos((Idle - 0.45) * math.pi * 2 / 1.1)) / 2
+            end
+
+            -- Ctrl+A, plus double click for a word and triple click for everything
+            function Panels.Main:TrackSelection(Input)
+                TextInputs[Input] = true
+
+                local Clicks, LastClick, LastPosition = 0, 0, Vector3.zero
+                Input.InputBegan:Connect(function(InputObject)
+                    if InputObject.UserInputType ~= Enum.UserInputType.MouseButton1 then
+                        return
+                    end
+                    local Now = os.clock()
+                    local Near = (InputObject.Position - LastPosition).Magnitude < 6
+                    Clicks = Near and Now - LastClick < 0.35 and Clicks + 1 or 1
+                    LastClick, LastPosition = Now, InputObject.Position
+                end)
+
+                Input.InputEnded:Connect(function(InputObject)
+                    if InputObject.UserInputType ~= Enum.UserInputType.MouseButton1 or Clicks < 2 then
+                        return
+                    end
+
+                    local All = Clicks > 2
+                    RunService.Heartbeat:Wait()
+                    if not Input:IsFocused() or Input.CursorPosition < 1 then
+                        return
+                    end
+                    if All then
+                        SelectRange(Input, 1, #Input.Text + 1)
+                    else
+                        SelectRange(Input, GetWordAt(Input.Text, Input.CursorPosition))
+                    end
+                end)
+            end
+
+            UserInputService.InputBegan:Connect(function(InputObject)
+                if InputObject.KeyCode ~= Enum.KeyCode.A then
+                    return
+                end
+                if not (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+                    return
+                end
+                local Input = UserInputService:GetFocusedTextBox()
+                if Input and TextInputs[Input] then
+                    SelectRange(Input, 1, #Input.Text + 1)
+                end
+            end)
+
+            function Panels.Main:TextInput(Input, Centered)
+                local Theme = Themes.Default
+                local FontFace, TextSize = Input.FontFace, Input.TextSize
+                local Placeholder = Input.PlaceholderText
+                local FadeTime = 0.14
+
+                local Clip = Instance.new("Frame")
+                Clip.Name = "Text area"
+                Clip.BackgroundTransparency = 1
+                Clip.BorderSizePixel = 0
+                Clip.ClipsDescendants = true
+                Clip.Position = Input.Position
+                Clip.Size = Input.Size
+                Clip.Parent = Input.Parent
+
+                Input.Position = UDim2.fromOffset(0, 0)
+                Input.Size = UDim2.fromScale(1, 1)
+                Input.TextTransparency = 1
+                Input.PlaceholderText = ""
+                Input.ZIndex = 3
+                Input.Parent = Clip
+
+                local Selection = Instance.new("Frame")
+                Selection.Name = "Selection"
+                Selection.BackgroundColor3 = Theme.Accent
+                Selection.BackgroundTransparency = 1
+                Selection.BorderSizePixel = 0
+                Selection.AnchorPoint = Vector2.new(0, 0.5)
+                Selection.ZIndex = 1
+                Selection.Parent = Clip
+
+                local Display = Instance.new("TextLabel")
+                Display.Name = "Text"
+                Display.FontFace = FontFace
+                Display.TextColor3 = Theme.Text.Normal
+                Display.TextSize = TextSize
+                Display.RichText = true
+                Display.Text = ""
+                Display.BackgroundTransparency = 1
+                Display.BorderSizePixel = 0
+                Display.TextXAlignment = Enum.TextXAlignment.Left
+                Display.TextYAlignment = Enum.TextYAlignment.Center
+                Display.ZIndex = 2
+                Display.Parent = Clip
+
+                local Caret = Instance.new("Frame")
+                Caret.Name = "Caret"
+                Caret.BackgroundColor3 = Theme.Text.Normal
+                Caret.BackgroundTransparency = 1
+                Caret.BorderSizePixel = 0
+                Caret.AnchorPoint = Vector2.new(0, 0.5)
+                Caret.Size = UDim2.fromOffset(1, TextSize + 1)
+                Caret.ZIndex = 4
+                Caret.Parent = Clip
+
+                local Fades = {}
+                local LastText = Input.Text
+                local LastCursor, LastSelection
+                local Idle = 0
+                local CaretX, CaretAlpha = 0, 0
+                local SelectFrom, SelectTo, SelectAlpha = 0, 0, 0
+                local Scroll, ScrollTarget = 0, 0
+                local Connection
+
+                local function Escape(Text)
+                    return (Text:gsub("[&<>\"']", { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&apos;" }))
+                end
+
+                local function Render(Text)
+                    if Text == "" then
+                        Display.Text = Placeholder ~= "" and '<font color="#' .. Themes:Hex(Theme.Text.Textbox) .. '">' .. Escape(Placeholder) .. "</font>" or ""
+                        return
+                    end
+
+                    local Now = os.clock()
+                    local Parts, Position = {}, 1
+                    for _, Fade in Fades do
+                        if Fade.From >= Position and Fade.To <= #Text then
+                            local Hidden = math.clamp(1 - (Now - Fade.Time) / FadeTime, 0, 1)
+                            table.insert(Parts, Escape(Text:sub(Position, Fade.From - 1)))
+                            table.insert(Parts, string.format('<font transparency="%.2f">%s</font>', Hidden * Hidden, Escape(Text:sub(Fade.From, Fade.To))))
+                            Position = Fade.To + 1
+                        end
+                    end
+                    table.insert(Parts, Escape(Text:sub(Position)))
+                    Display.Text = table.concat(Parts)
+                end
+
+                -- Finds what was inserted since the last change so only those letters fade in
+                local function TrackChange(Text)
+                    local Old = LastText
+                    LastText = Text
+
+                    local Limit = math.min(#Old, #Text)
+                    local Start = 0
+                    while Start < Limit and Old:byte(Start + 1) == Text:byte(Start + 1) do
+                        Start = Start + 1
+                    end
+                    local End = 0
+                    while End < Limit - Start and Old:byte(#Old - End) == Text:byte(#Text - End) do
+                        End = End + 1
+                    end
+
+                    local Shift = #Text - #Old
+                    local Kept = {}
+                    for _, Fade in Fades do
+                        if Fade.To <= Start then
+                            table.insert(Kept, Fade)
+                        elseif Fade.From > #Old - End then
+                            Fade.From, Fade.To = Fade.From + Shift, Fade.To + Shift
+                            table.insert(Kept, Fade)
+                        end
+                    end
+
+                    local From, To = Start + 1, #Text - End
+                    if To >= From and utf8.len(Text, From, To) and (To == #Text or utf8.len(Text, To + 1)) then
+                        table.insert(Kept, { From = From, To = To, Time = os.clock() })
+                    end
+                    table.sort(Kept, function(A, B)
+                        return A.From < B.From
+                    end)
+                    Fades = Kept
+                end
+
+                local function Step(Delta)
+                    if not Input.Parent then
+                        Connection:Disconnect()
+                        Connection = nil
+                        return
+                    end
+
+                    local Text = LastText
+                    local Focused = Input:IsFocused()
+                    local Glide = 1 - math.exp(-Delta * 30)
+                    local View = Clip.AbsoluteSize.X
+                    local Width = MeasureText(Text ~= "" and Text or Placeholder, FontFace, TextSize)
+
+                    local Cursor = math.clamp(Input.CursorPosition, 1, #Text + 1)
+                    local Anchor = Input.SelectionStart
+                    if Input.CursorPosition < 1 then
+                        Cursor = #Text + 1
+                    end
+                    local TargetX = MeasureText(Text:sub(1, Cursor - 1), FontFace, TextSize)
+
+                    Idle = Idle + Delta
+                    if Cursor ~= LastCursor or Anchor ~= LastSelection then
+                        LastCursor, LastSelection = Cursor, Anchor
+                        Idle = 0
+                    end
+
+                    -- Scrolling
+                    local Origin = 0
+                    if Centered then
+                        Origin = math.floor((View - Width) / 2)
+                    else
+                        if not Focused then
+                            ScrollTarget = 0
+                        elseif TargetX - ScrollTarget > View - 2 then
+                            ScrollTarget = TargetX - View + 2
+                        elseif TargetX < ScrollTarget then
+                            ScrollTarget = math.max(TargetX - 12, 0)
+                        end
+                        ScrollTarget = math.clamp(ScrollTarget, 0, math.max(Width - View + 2, 0))
+                        Scroll = Scroll + (ScrollTarget - Scroll) * Glide
+                        if math.abs(ScrollTarget - Scroll) < 0.5 then
+                            Scroll = ScrollTarget
+                        end
+                        Origin = -math.round(Scroll)
+                        Input.Position = UDim2.fromOffset(Origin, 0)
+                        Input.Size = UDim2.new(0, math.max(Width + 4, View), 1, 0)
+                    end
+                    Display.Position = UDim2.fromOffset(Origin, 0)
+                    Display.Size = UDim2.new(0, math.max(Width + 4, View), 1, 0)
+
+                    -- Caret
+                    if CaretAlpha < 0.05 then
+                        CaretX = TargetX
+                    end
+                    CaretX = CaretX + (TargetX - CaretX) * Glide
+                    if math.abs(TargetX - CaretX) < 0.3 then
+                        CaretX = TargetX
+                    end
+                    CaretAlpha = CaretAlpha + ((Focused and 1 or 0) - CaretAlpha) * Glide
+                    Caret.Position = UDim2.new(0, Origin + math.round(CaretX), 0.5, 0)
+                    Caret.BackgroundTransparency = 1 - CaretAlpha * (1 - CaretTransparency(Idle))
+
+                    -- Selection
+                    local Selected = Focused and Anchor > 0 and Anchor ~= Cursor
+                    if Selected then
+                        local AnchorX = MeasureText(Text:sub(1, math.clamp(Anchor, 1, #Text + 1) - 1), FontFace, TextSize)
+                        local From, To = math.min(AnchorX, TargetX), math.max(AnchorX, TargetX)
+                        if SelectAlpha < 0.05 then
+                            SelectFrom, SelectTo = From, From
+                        end
+                        SelectFrom = SelectFrom + (From - SelectFrom) * Glide
+                        SelectTo = SelectTo + (To - SelectTo) * Glide
+                    end
+                    SelectAlpha = SelectAlpha + ((Selected and 1 or 0) - SelectAlpha) * Glide
+                    Selection.BackgroundTransparency = 1 - 0.4 * SelectAlpha
+                    Selection.Position = UDim2.new(0, Origin + math.round(SelectFrom), 0.5, 0)
+                    Selection.Size = UDim2.fromOffset(math.round(SelectTo) - math.round(SelectFrom), TextSize + 2)
+
+                    -- Letters
+                    if #Fades > 0 then
+                        local Now = os.clock()
+                        for Index = #Fades, 1, -1 do
+                            if Now - Fades[Index].Time >= FadeTime then
+                                table.remove(Fades, Index)
+                            end
+                        end
+                        Render(Text)
+                    end
+
+                    if not Focused and #Fades == 0 and Scroll == ScrollTarget and CaretAlpha < 0.01 and SelectAlpha < 0.01 then
+                        Caret.BackgroundTransparency = 1
+                        Selection.BackgroundTransparency = 1
+                        CaretAlpha, SelectAlpha = 0, 0
+                        Connection:Disconnect()
+                        Connection = nil
+                    end
+                end
+
+                local function Wake()
+                    Idle = 0
+                    if not Connection then
+                        Connection = RunService.RenderStepped:Connect(Step)
+                    end
+                end
+
+                Input:GetPropertyChangedSignal("Text"):Connect(function()
+                    local Text = Input.Text
+                    if Text == LastText then
+                        return
+                    end
+                    TrackChange(Text)
+                    Render(Text)
+                    Wake()
+                end)
+                Input.Focused:Connect(Wake)
+                Input.FocusLost:Connect(Wake)
+                Clip:GetPropertyChangedSignal("AbsoluteSize"):Connect(Wake)
+                Input.Destroying:Connect(function()
+                    if Connection then
+                        Connection:Disconnect()
+                        Connection = nil
+                    end
+                end)
+
+                Panels.Main:TrackSelection(Input)
+                Render(LastText)
+                Wake()
+            end
+
             function Panels.Main:Textbox(Owner, Settings)
                 Settings = Settings or {}
                 local Theme = Themes.Default
@@ -4543,6 +4910,7 @@ do
                 Input.ClearTextOnFocus = false
                 Input.PlaceholderText = ""
                 Input.Parent = Box
+                Panels.Main:TextInput(Input)
 
                 local Title
                 if not Compact then
@@ -4583,15 +4951,12 @@ do
                 }
 
                 local HintTween
-                local InputTween
                 local FocusTween
                 local TitleTween
                 local Syncing = false
 
                 function Textbox:Set(Value, Fire)
                     Value = tostring(Value or "")
-                    local Changed = Value ~= Textbox.Value
-
                     Syncing = true
                     Input.Text = Value
                     Syncing = false
@@ -4604,16 +4969,6 @@ do
                     if Hint.GroupTransparency ~= Target then
                         HintTween = Library:Animate(Hint, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
                             GroupTransparency = Target
-                        })
-                    end
-
-                    if Changed then
-                        if InputTween then
-                            InputTween:Cancel()
-                        end
-                        Input.TextTransparency = 0.35
-                        InputTween = Library:Animate(Input, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                            TextTransparency = 0
                         })
                     end
 
@@ -4631,6 +4986,11 @@ do
 
                 function Textbox:Focus()
                     Input:CaptureFocus()
+                end
+
+                function Textbox:SelectAll()
+                    Input:CaptureFocus()
+                    SelectRange(Input, 1, #Input.Text + 1)
                 end
 
                 Input:GetPropertyChangedSignal("Text"):Connect(function()
@@ -5198,6 +5558,7 @@ do
                 Input.Size = UDim2.new(1, -12, 1, -10)
                 Input.ZIndex = 3
                 Input.Parent = Scroll
+                Panels.Main:TrackSelection(Input)
 
                 local function MeasureText(Text)
                     local Success, Bounds = pcall(function()
@@ -5254,6 +5615,7 @@ do
                 local LastCursorPos
                 local LastSelectionStart
                 local LastTextVersion
+                local SmoothX, SmoothY
 
                 local function GetTextMetrics(Text)
                     local Lines, MaxLength = 0, 0
@@ -5477,7 +5839,7 @@ do
                     })
                 end)
 
-                RenderConnection = RunService.RenderStepped:Connect(function()
+                RenderConnection = RunService.RenderStepped:Connect(function(Delta)
                     if not Row.Parent then
                         if RenderConnection then
                             RenderConnection:Disconnect()
@@ -5492,6 +5854,7 @@ do
                         DrawSelection(0, 0)
                         LastCursorPos = nil
                         LastSelectionStart = nil
+                        SmoothX, SmoothY = nil, nil
                         return
                     end
 
@@ -5517,7 +5880,10 @@ do
                     local Line, Column = GetLineColumn(Text, CursorPos - 1)
                     local CaretX = 6 + Column * CharWidth
                     local CaretY = 5 + (Line - 1) * LineHeight
-                    Caret.Position = UDim2.fromOffset(CaretX, CaretY)
+                    local Glide = 1 - math.exp(-Delta * 30)
+                    SmoothX = SmoothX and SmoothX + (CaretX - SmoothX) * Glide or CaretX
+                    SmoothY = SmoothY and SmoothY + (CaretY - SmoothY) * Glide or CaretY
+                    Caret.Position = UDim2.fromOffset(math.round(SmoothX), math.round(SmoothY))
                     Caret.Size = UDim2.fromOffset(1, LineHeight)
 
                     if CursorPos ~= LastCursorPos or SelectionStart ~= LastSelectionStart or TextVersion ~= LastTextVersion then
@@ -5544,11 +5910,8 @@ do
                         end
                     end
 
-                    if HasSelection then
-                        Caret.Visible = true
-                    else
-                        Caret.Visible = ((os.clock() - BlinkReset) % 1.0) < 0.5
-                    end
+                    Caret.Visible = true
+                    Caret.BackgroundTransparency = HasSelection and 0 or CaretTransparency(os.clock() - BlinkReset)
                 end)
 
                 TabConnection = UserInputService.InputBegan:Connect(function(InputObject)
@@ -6407,6 +6770,7 @@ do
                 Field.TextYAlignment = Enum.TextYAlignment.Center
                 Field.ClearTextOnFocus = false
                 Field.Parent = Box
+                Panels.Main:TextInput(Field, true)
 
                 local PopupTween
                 local Syncing = false
@@ -6457,6 +6821,7 @@ do
                     task.defer(function()
                         if Panels.Main.CurrentSliderInput == Slider and Popup.Visible then
                             Field:CaptureFocus()
+                            SelectRange(Field, 1, #Field.Text + 1)
                         end
                     end)
                 end
@@ -6899,6 +7264,7 @@ do
                     Field.TextYAlignment = Enum.TextYAlignment.Center
                     Field.ClearTextOnFocus = false
                     Field.Parent = Box
+                    Panels.Main:TextInput(Field, true)
 
                     Boxes[Index] = Field
                 end
@@ -6970,6 +7336,7 @@ do
                     task.defer(function()
                         if Panels.Main.CurrentSliderInput == Slider and Popup.Visible then
                             LowBox:CaptureFocus()
+                            SelectRange(LowBox, 1, #LowBox.Text + 1)
                         end
                     end)
                 end
