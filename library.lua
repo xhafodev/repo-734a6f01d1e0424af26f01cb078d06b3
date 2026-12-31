@@ -119,9 +119,57 @@ do
                 ["Text.Normal"] = "#F2F2F7",
                 ["Text.Unselected"] = "#A3A3AF",
                 ["Text.Textbox"] = "#6C6C78"
+            },
+            ["primordial.dev"] = {
+                ["Accent"] = "#CF9BA6",
+                ["Backgrounds.First"] = "#222222",
+                ["Backgrounds.Second"] = "#171717",
+                ["Gradients.Normal"] = "#A6A6A6",
+                ["Outline.Out"] = "#000000",
+                ["Outline.In"] = "#323232",
+                ["Outline.TextOut"] = "#000000",
+                ["Text.Normal"] = "#FFFFFF",
+                ["Text.Unselected"] = "#AFAFAF",
+                ["Text.Textbox"] = "#787878"
+            },
+            ["aimware"] = {
+                ["Accent"] = "#C82828",
+                ["Backgrounds.First"] = "#2A2A2A",
+                ["Backgrounds.Second"] = "#141414",
+                ["Gradients.Normal"] = "#A0A0A0",
+                ["Outline.Out"] = "#000000",
+                ["Outline.In"] = "#424242",
+                ["Outline.TextOut"] = "#000000",
+                ["Text.Normal"] = "#FFFFFF",
+                ["Text.Unselected"] = "#B4B4B4",
+                ["Text.Textbox"] = "#787878"
+            },
+            ["onetap"] = {
+                ["Accent"] = "#E3B062",
+                ["Backgrounds.First"] = "#2D3039",
+                ["Backgrounds.Second"] = "#21242A",
+                ["Gradients.Normal"] = "#A6A6A6",
+                ["Outline.Out"] = "#000000",
+                ["Outline.In"] = "#40444F",
+                ["Outline.TextOut"] = "#000000",
+                ["Text.Normal"] = "#FFFFFF",
+                ["Text.Unselected"] = "#A9ACB5",
+                ["Text.Textbox"] = "#747884"
+            },
+            ["chudvision"] = {
+                ["Accent"] = "#F06E1E",
+                ["Backgrounds.First"] = "#1F1F1F",
+                ["Backgrounds.Second"] = "#161616",
+                ["Gradients.Normal"] = "#A6A6A6",
+                ["Outline.Out"] = "#0D0D0D",
+                ["Outline.In"] = "#3E3E3E",
+                ["Outline.TextOut"] = "#000000",
+                ["Text.Normal"] = "#CDCDCD",
+                ["Text.Unselected"] = "#9B9B9B",
+                ["Text.Textbox"] = "#707070"
             }
         }
-        Themes.Order = { "Default", "Default Dark" }
+        Themes.Order = { "Default", "Default Dark", "primordial.dev", "aimware", "onetap", "chudvision" }
 
         Themes.Roots = {}
         Themes.Bindings = {}
