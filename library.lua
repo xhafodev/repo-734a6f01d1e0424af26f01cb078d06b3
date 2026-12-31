@@ -3925,6 +3925,8 @@ do
                 local Items = Settings.Items or Settings.Options or {}
                 local Multiple = Settings.Multi == true
                 local Compact = Settings.Compact == true
+                -- Inline puts the title and the box on one line
+                local Inline = Settings.Inline == true and not Compact
                 local Selected = {}
                 local SelectedIndex = 1
 
@@ -3981,7 +3983,7 @@ do
                 Row.Name = "Dropdown"
                 Row.BackgroundTransparency = 1
                 Row.BorderSizePixel = 0
-                Row.Size = Compact and UDim2.new(1, 0, 0, 18) or UDim2.new(1, 0, 0, 35)
+                Row.Size = (Compact or Inline) and UDim2.new(1, 0, 0, 18) or UDim2.new(1, 0, 0, 35)
                 Row.LayoutOrder = #Owner.Elements:GetChildren()
                 Row.Parent = Owner.Elements
 
@@ -3989,6 +3991,11 @@ do
                 Preview.Name = "Preview"
                 Preview.Position = Compact and UDim2.fromOffset(0, 0) or UDim2.fromOffset(9, 16)
                 Preview.Size = Compact and UDim2.new(1, 0, 0, 18) or UDim2.new(1, -18, 0, 18)
+                if Inline then
+                    Preview.AnchorPoint = Vector2.new(1, 0)
+                    Preview.Position = UDim2.new(1, -9, 0, 0)
+                    Preview.Size = UDim2.new(0.5, 0, 0, 18)
+                end
                 Preview.BackgroundColor3 = Theme.Backgrounds.First
                 Preview.BorderSizePixel = 0
                 Preview.Parent = Row
@@ -4084,8 +4091,8 @@ do
                     Title.Text = Settings.Name or "Dropdown"
                     Title.BackgroundTransparency = 1
                     Title.BorderSizePixel = 0
-                    Title.Position = UDim2.fromOffset(0, -1)
-                    Title.Size = UDim2.new(1, 0, 0, 13)
+                    Title.Position = UDim2.fromOffset(0, Inline and 0 or -1)
+                    Title.Size = Inline and UDim2.new(0.5, -9, 0, 18) or UDim2.new(1, 0, 0, 13)
                     Title.TextSize = 11
                     Title.TextXAlignment = Enum.TextXAlignment.Left
                     Title.TextYAlignment = Enum.TextYAlignment.Center
@@ -4282,7 +4289,7 @@ do
                 local Expansions = {}
                 local ExpandHolder
                 local ExpandLayout
-                local RowHeight = Compact and 18 or 35
+                local RowHeight = (Compact or Inline) and 18 or 35
                 local RowTarget = RowHeight
                 local RowTween
 
