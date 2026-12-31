@@ -53,31 +53,31 @@ do
     do
         Themes = {
             Default = {
-                Accent = Color3.fromRGB(204, 204, 255),
+                Accent = Color3.fromRGB(145, 145, 255),
 
 
                 Backgrounds = {
-                    First = Color3.fromRGB(17, 18, 22),
-                    Second = Color3.fromRGB(10, 11, 14)
+                    First = Color3.fromRGB(34, 34, 38),
+                    Second = Color3.fromRGB(23, 23, 26)
                 },
 
 
                 Gradients = {
-                    Normal = Color3.fromRGB(185, 185, 190),
+                    Normal = Color3.fromRGB(166, 166, 174),
                 },
 
 
                 Outline = {
                     Out = Color3.fromRGB(0, 0, 0),
-                    In = Color3.fromRGB(40, 42, 51),
+                    In = Color3.fromRGB(56, 56, 63),
                     TextOut = Color3.fromRGB(0, 0, 0)
                 },
 
 
                 Text = {
                     Normal = Color3.fromRGB(242, 242, 247),
-                    Unselected = Color3.fromRGB(156, 158, 171),
-                    Textbox = Color3.fromRGB(92, 94, 106)
+                    Unselected = Color3.fromRGB(163, 163, 175),
+                    Textbox = Color3.fromRGB(108, 108, 120)
                 },
             }
         }
@@ -96,25 +96,59 @@ do
         }
 
         Themes.Presets = {
-            Default = {
-                ["Accent"] = "#CCCCFF",
-                ["Backgrounds.First"] = "#111216",
-                ["Backgrounds.Second"] = "#0A0B0E",
-                ["Gradients.Normal"] = "#B9B9BE",
+            ["Default Dark"] = {
+                TabOutline = false,
+                ["Accent"] = "#9191FF",
+                ["Backgrounds.First"] = "#222226",
+                ["Backgrounds.Second"] = "#17171A",
+                ["Gradients.Normal"] = "#A6A6AE",
                 ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#282A33",
+                ["Outline.In"] = "#38383F",
                 ["Outline.TextOut"] = "#000000",
                 ["Text.Normal"] = "#F2F2F7",
-                ["Text.Unselected"] = "#9C9EAB",
-                ["Text.Textbox"] = "#5C5E6A"
+                ["Text.Unselected"] = "#A3A3AF",
+                ["Text.Textbox"] = "#6C6C78"
+            },
+            ["Default OG"] = {
+                TabOutline = true,
+                ["Accent"] = "#CCCCFF",
+                ["Backgrounds.First"] = "#222029",
+                ["Backgrounds.Second"] = "#1B191F",
+                ["Gradients.Normal"] = "#9A9A9A",
+                ["Outline.Out"] = "#000000",
+                ["Outline.In"] = "#3A3742",
+                ["Outline.TextOut"] = "#000000",
+                ["Text.Normal"] = "#E6E5E9",
+                ["Text.Unselected"] = "#C8C7CB",
+                ["Text.Textbox"] = "#767678"
             }
         }
+        Themes.Order = { "Default Dark", "Default OG" }
+        Themes.TabOutline = false
+        Themes.TabStrokes = {}
+
+        function Themes:AddTabStroke(Stroke)
+            Themes.TabStrokes[Stroke] = true
+            Stroke.Enabled = Themes.TabOutline
+        end
+
+        function Themes:SetTabOutline(Value)
+            Themes.TabOutline = Value == true
+            for Stroke in pairs(Themes.TabStrokes) do
+                if Stroke.Parent then
+                    Stroke.Enabled = Themes.TabOutline
+                else
+                    Themes.TabStrokes[Stroke] = nil
+                end
+            end
+        end
 
         Themes.Roots = {}
         Themes.Bindings = {}
+        Themes.Ignored = {}
         Themes.Pickers = {}
         Themes.Listeners = {}
-        Themes.Current = "Default"
+        Themes.Current = "Default Dark"
 
         function Themes:OnChange(Callback)
             if type(Callback) ~= "function" then
@@ -205,12 +239,36 @@ do
             return Palette
         end
 
+        -- Objects that show their own color (swatches, text effects) are left alone by Apply
+        function Themes:Ignore(Object, Value)
+            Themes.Ignored[Object] = Value ~= false or nil
+        end
+
+        -- States change an object's color (toggled, selected), so the saved key only wins while it still matches
+        function Themes:Resolve(Bindings, Slot, Color, Old, Candidates)
+            local Saved = Bindings[Slot]
+            if Saved and Old[Saved] == Color then
+                return Saved
+            end
+            for _, Candidate in ipairs(Candidates) do
+                if Old[Candidate] == Color then
+                    Bindings[Slot] = Candidate
+                    return Candidate
+                end
+            end
+            return Saved
+        end
+
         function Themes:Apply(Old)
             local New = Themes:Snapshot()
 
             for _, Root in ipairs(Themes.Roots) do
                 if Root and Root.Parent then
                     for _, Object in ipairs(Root:GetDescendants()) do
+                        if Themes.Ignored[Object] then
+                            continue
+                        end
+
                         local Bindings = Themes.Bindings[Object]
                         if not Bindings then
                             Bindings = {}
@@ -218,55 +276,25 @@ do
                         end
 
                         if Object:IsA("GuiObject") then
-                            local Key = Bindings.Fill
-                            if not Key then
-                                for _, Candidate in ipairs({ "Backgrounds.First", "Backgrounds.Second", "Accent", "Outline.In" }) do
-                                    if Object.BackgroundColor3 == Old[Candidate] then
-                                        Key = Candidate
-                                        Bindings.Fill = Key
-                                        break
-                                    end
-                                end
-                            end
+                            local Key = Themes:Resolve(Bindings, "Fill", Object.BackgroundColor3, Old, { "Backgrounds.First", "Backgrounds.Second", "Accent", "Outline.In" })
                             if Key and Object.BackgroundColor3 ~= New[Key] then
                                 Object.BackgroundColor3 = New[Key]
                             end
                         end
 
                         if Object:IsA("TextLabel") or Object:IsA("TextButton") or Object:IsA("TextBox") then
-                            local Key = Bindings.TextColor
-                            if not Key then
-                                for _, Candidate in ipairs({ "Text.Normal", "Text.Unselected", "Text.Textbox", "Accent", "Backgrounds.First" }) do
-                                    if Object.TextColor3 == Old[Candidate] then
-                                        Key = Candidate
-                                        Bindings.TextColor = Key
-                                        break
-                                    end
-                                end
-                            end
+                            local Key = Themes:Resolve(Bindings, "TextColor", Object.TextColor3, Old, { "Text.Normal", "Text.Unselected", "Text.Textbox", "Accent", "Backgrounds.First" })
                             if Key and Object.TextColor3 ~= New[Key] then
                                 Object.TextColor3 = New[Key]
                             end
                         end
 
                         if Object:IsA("UIStroke") then
-                            local Key = Bindings.Stroke
-                            if not Key then
-                                local Parent = Object.Parent
-                                local Candidates
-                                if Parent and (Parent:IsA("TextLabel") or Parent:IsA("TextButton") or Parent:IsA("TextBox")) then
-                                    Candidates = { "Outline.TextOut", "Accent", "Outline.In", "Outline.Out" }
-                                else
-                                    Candidates = { "Outline.Out", "Outline.In", "Accent" }
-                                end
-                                for _, Candidate in ipairs(Candidates) do
-                                    if Object.Color == Old[Candidate] then
-                                        Key = Candidate
-                                        Bindings.Stroke = Key
-                                        break
-                                    end
-                                end
-                            end
+                            local Parent = Object.Parent
+                            local IsText = Parent and (Parent:IsA("TextLabel") or Parent:IsA("TextButton") or Parent:IsA("TextBox"))
+                            local Key = Themes:Resolve(Bindings, "Stroke", Object.Color, Old, IsText
+                                and { "Outline.TextOut", "Accent", "Outline.In", "Outline.Out" }
+                                or { "Outline.Out", "Outline.In", "Accent" })
                             if Key and Object.Color ~= New[Key] then
                                 Object.Color = New[Key]
                             end
@@ -300,16 +328,7 @@ do
                         end
 
                         if Object:IsA("ImageLabel") or Object:IsA("ImageButton") then
-                            local Key = Bindings.ImageColor
-                            if not Key then
-                                for _, Candidate in ipairs({ "Text.Unselected", "Text.Normal", "Accent" }) do
-                                    if Object.ImageColor3 == Old[Candidate] then
-                                        Key = Candidate
-                                        Bindings.ImageColor = Key
-                                        break
-                                    end
-                                end
-                            end
+                            local Key = Themes:Resolve(Bindings, "ImageColor", Object.ImageColor3, Old, { "Text.Unselected", "Text.Normal", "Accent" })
                             if Key and Object.ImageColor3 ~= New[Key] then
                                 Object.ImageColor3 = New[Key]
                             end
@@ -340,22 +359,26 @@ do
             Themes:Apply(Old)
         end
 
-        function Themes:LoadPreset(Name)
-            local Preset = Themes.Presets[Name]
-            if not Preset then
+        function Themes:LoadPalette(Palette, Name)
+            if type(Palette) ~= "table" then
                 return false
             end
 
             local Old = Themes:Snapshot()
             for _, Field in ipairs(Themes.Fields) do
-                local Hex = Preset[Field.Key]
-                if Hex then
-                    Themes:Set(Field.Key, Themes:FromHex(Hex))
+                local Color = Palette[Field.Key] and Themes:FromHex(Palette[Field.Key])
+                if Color then
+                    Themes:Set(Field.Key, Color)
                 end
             end
+            Themes:SetTabOutline(Palette.TabOutline)
             Themes.Current = Name
             Themes:Apply(Old)
             return true
+        end
+
+        function Themes:LoadPreset(Name)
+            return Themes:LoadPalette(Themes.Presets[Name], Name)
         end
     end
 
@@ -376,16 +399,22 @@ do
             makefolder(Root)
         end
 
-        local Folders = {}
+        --Fonts and themes are shared, configs and extensions belong to the game you are in
+        local GameId = game.GameId ~= 0 and game.GameId or game.PlaceId
+        local GameRoot = Root .. "/games/" .. string.format("%.0f", GameId)
 
-        for _, Folder in ipairs({ "Configs", "Fonts", "Themes", "Extensions" }) do
-            local Path = Root .. "/" .. Folder
+        local Folders = {
+            Fonts = Root .. "/Fonts",
+            Themes = Root .. "/Themes",
+            Game = GameRoot,
+            Configs = GameRoot .. "/Configs",
+            Extensions = GameRoot .. "/Extensions"
+        }
 
+        for _, Path in ipairs({ Folders.Fonts, Folders.Themes, Root .. "/games", GameRoot, Folders.Configs, Folders.Extensions }) do
             if not isfolder(Path) then
                 makefolder(Path)
             end
-
-            Folders[Folder] = Path
         end
 
 
@@ -552,12 +581,23 @@ do
                 Tabs = {}
             }
 
+            Components["Theme_TabOutline"] = {
+                Get = function()
+                    return Themes.TabOutline
+                end,
+                Set = function(Value)
+                    Themes:SetTabOutline(Value)
+                end
+            }
+
             Window.Bind = Config.Keybind
             Flags["UI Bind"] = Window.Bind and Window.Bind.Name or nil
 
             Panels.Main:Window(Window)
             Panels.Main:Watermark(Window)
             Panels.Main:Keybinds(Window)
+            Window.Notifications = Panels.Main:Notifications(Window)
+            Window:SetOpen(true)
 
             function Window:SetBind(Key)
                 if Key ~= nil and typeof(Key) ~= "EnumItem" then
@@ -625,13 +665,189 @@ do
             end
 
             function Window:Notify(Value, Duration)
-                if not Window.Notifications then
-                    Window.Notifications = Panels.Main:Notifications(Window)
-                end
                 return Window.Notifications:Send(Value, Duration)
             end
 
             return Window
+        end
+
+        --Text effects
+        do
+            local Active = {}
+            local Connection
+
+            local function Rainbow(Time)
+                local Points = {}
+                for Index = 0, 6 do
+                    Points[Index + 1] = ColorSequenceKeypoint.new(Index / 6, Color3.fromHSV((Index / 6 * 0.7 - Time * 0.35) % 1, 0.65, 1))
+                end
+                return ColorSequence.new(Points)
+            end
+
+            local function Step()
+                local Time = os.clock()
+                local Wave = 0.5 + 0.5 * math.sin(Time * 3)
+
+                for Effect in pairs(Active) do
+                    local Label = Effect.Label
+                    if not Label.Parent then
+                        Active[Effect] = nil
+                        continue
+                    end
+
+                    local Mode = Effect.Mode
+                    Effect.Gradient.Enabled = Mode == "rainbow"
+                    Effect.Glow.Enabled = Mode == "glow"
+                    Effect.Outline.Enabled = Mode == "outline" or Themes.TabOutline or not Themes.TabStrokes[Effect.Outline]
+                    Effect.Outline.Color = Mode == "outline" and Effect.SecondColor or Themes.Default.Outline.TextOut
+
+                    if Mode == "rainbow" then
+                        Label.TextColor3 = Color3.new(1, 1, 1)
+                        Effect.Gradient.Color = Rainbow(Time)
+                    elseif Mode == "pulse" then
+                        Label.TextColor3 = Effect.Color:Lerp(Effect.SecondColor, Wave)
+                    else
+                        Label.TextColor3 = Effect.Color
+                    end
+
+                    if Mode == "glow" then
+                        Effect.Glow.Color = Effect.SecondColor
+                        Effect.Glow.Transparency = 0.85 - 0.45 * Wave
+                    end
+                end
+
+                if not next(Active) and Connection then
+                    Connection:Disconnect()
+                    Connection = nil
+                end
+            end
+
+            -- Modes: none, glow, outline, rainbow, pulse
+            function Library:TextEffect(Label)
+                local Effect = {
+                    Label = Label,
+                    Outline = Label:FindFirstChildOfClass("UIStroke"),
+                    Mode = "none",
+                    Color = Label.TextColor3,
+                    SecondColor = Color3.new(1, 1, 1)
+                }
+
+                if not Effect.Outline then
+                    Effect.Outline = Instance.new("UIStroke")
+                    Effect.Outline.LineJoinMode = Enum.LineJoinMode.Miter
+                    Effect.Outline.Name = "Outline"
+                    Effect.Outline.Parent = Label
+                end
+
+                Effect.Glow = Instance.new("UIStroke")
+                Effect.Glow.Name = "Glow"
+                Effect.Glow.LineJoinMode = Enum.LineJoinMode.Round
+                Effect.Glow.Thickness = 4
+                Effect.Glow.Enabled = false
+                pcall(function()
+                    Effect.Glow.ZIndex = -1
+                end)
+                Effect.Glow.Parent = Label
+
+                Effect.Gradient = Instance.new("UIGradient")
+                Effect.Gradient.Name = "Rainbow"
+                Effect.Gradient.Enabled = false
+                Effect.Gradient.Parent = Label
+
+                for _, Object in ipairs({ Label, Effect.Outline, Effect.Glow, Effect.Gradient }) do
+                    Themes:Ignore(Object)
+                end
+
+                function Effect:Set(Mode, Color, SecondColor)
+                    Effect.Mode = Mode or "none"
+                    Effect.Color = Color or Effect.Color
+                    Effect.SecondColor = SecondColor or Effect.SecondColor
+                end
+
+                function Effect:Destroy()
+                    Active[Effect] = nil
+                    for _, Object in ipairs({ Label, Effect.Outline, Effect.Glow, Effect.Gradient }) do
+                        Themes:Ignore(Object, false)
+                    end
+                    Effect.Glow:Destroy()
+                    Effect.Gradient:Destroy()
+                    Effect.Outline.Color = Themes.Default.Outline.TextOut
+                    Effect.Outline.Enabled = Themes.TabOutline or not Themes.TabStrokes[Effect.Outline]
+                end
+
+                Active[Effect] = true
+                if not Connection then
+                    Connection = RunService.RenderStepped:Connect(Step)
+                end
+                return Effect
+            end
+        end
+
+        -- Built-in themes are always listed first and can't be saved over or deleted
+        function Library:IsDefaultTheme(Name)
+            Name = tostring(Name or ""):lower()
+            for _, Preset in ipairs(Themes.Order) do
+                if Preset:lower() == Name then
+                    return Preset
+                end
+            end
+        end
+
+        function Library:Theme(Action, Name)
+            local Folder = Assets.Folders.Themes
+
+            if Action == "List" then
+                local List = {}
+                local Success, Files = pcall(listfiles, Folder)
+                if Success and type(Files) == "table" then
+                    for _, File in ipairs(Files) do
+                        local Item = string.match(File, "([^/\\]+)%.json$")
+                        if Item and not Library:IsDefaultTheme(Item) then
+                            List[#List + 1] = Item
+                        end
+                    end
+                end
+                table.sort(List)
+                for Index, Preset in ipairs(Themes.Order) do
+                    table.insert(List, Index, Preset)
+                end
+                return List
+            end
+
+            Name = tostring(Name or ""):match("^%s*(.-)%s*$")
+            local Preset = Library:IsDefaultTheme(Name)
+            if Preset then
+                return Action == "Load" and Themes:LoadPreset(Preset)
+            end
+            if Name == "" or Name == "." or Name == ".." or Name:find('[<>:"/\\|%?%*%c]') then
+                return false
+            end
+
+            local Path = Folder .. "/" .. Name .. ".json"
+            if Action == "Save" then
+                local Colors = { TabOutline = Themes.TabOutline }
+                for _, Field in ipairs(Themes.Fields) do
+                    Colors[Field.Key] = "#" .. Themes:Hex(Themes:Get(Field.Key))
+                end
+                local Success = pcall(writefile, Path, HttpService:JSONEncode({ Version = 1, Colors = Colors }))
+                if Success then
+                    Themes.Current = Name
+                end
+                return Success
+            end
+
+            if not isfile(Path) then
+                return false
+            end
+            if Action == "Load" then
+                local Success, Data = pcall(function()
+                    return HttpService:JSONDecode(readfile(Path))
+                end)
+                return Success and type(Data) == "table" and Themes:LoadPalette(Data.Colors, Name)
+            elseif Action == "Delete" then
+                return (pcall(delfile, Path))
+            end
+            return false
         end
 
         function Library:Config(Action, Method)
@@ -774,7 +990,30 @@ do
         do
             Panels.Main = {}
 
+            -- While the menu is open the overlays show examples and can be dragged
+            function Panels.Main:IsOverOverlay(Window, Point)
+                local Sample = Window.Notifications and Window.Notifications.Sample
+                for _, Frame in pairs({ Window.Watermark and Window.Watermark.Frame, Window.Keybinds and Window.Keybinds.Frame, Sample and Sample.Frame }) do
+                    local Position, Size = Frame.AbsolutePosition, Frame.AbsoluteSize
+                    if Frame.Visible and Point.X >= Position.X and Point.X <= Position.X + Size.X
+                        and Point.Y >= Position.Y and Point.Y <= Position.Y + Size.Y then
+                        return true
+                    end
+                end
+                return false
+            end
+
             function Panels.Main:Window(Window)
+                function Window:SetOpen(Value)
+                    Window.Open = Value == true
+                    if Window.Keybinds then
+                        Window.Keybinds:SetPreview(Window.Open)
+                    end
+                    if Window.Notifications then
+                        Window.Notifications:SetPreview(Window.Open)
+                    end
+                end
+
                 local Config = Window.Config
                 local Theme = Themes.Default
 
@@ -887,10 +1126,13 @@ do
                 BuildName.Name = "Build name"
                 BuildName.FontFace = Assets.Fonts.Bold
                 BuildName.TextColor3 = Theme.Text.Normal
-                BuildName.Text = "Build: " .. Config.SubName
+                BuildName.Text = "build : " .. Config.SubName
                 BuildName.BackgroundTransparency = 1
                 BuildName.TextXAlignment = Enum.TextXAlignment.Right
-                BuildName.Size = UDim2.fromScale(1, 1)
+                BuildName.AnchorPoint = Vector2.new(1, 0)
+                BuildName.Position = UDim2.fromScale(1, 0)
+                BuildName.AutomaticSize = Enum.AutomaticSize.X
+                BuildName.Size = UDim2.fromScale(0, 1)
                 BuildName.BorderSizePixel = 0
                 BuildName.TextSize = 11
                 BuildName.Parent = Title
@@ -904,6 +1146,13 @@ do
                 local BuildNamePadding = Instance.new("UIPadding")
                 BuildNamePadding.PaddingRight = UDim.new(0, 8)
                 BuildNamePadding.Parent = BuildName
+
+                local BuildNameShimmer = MenuTitleShimmer:Clone()
+                BuildNameShimmer.Offset = Vector2.new(-1, 0)
+                BuildNameShimmer.Parent = BuildName
+                Library:Animate(BuildNameShimmer, TweenInfo.new(1.5, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1, false), {
+                    Offset = Vector2.new(1, 0),
+                })
 
 
                 --Accent bar
@@ -1112,6 +1361,9 @@ do
 
                     if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                         local MousePosition = Input.Position
+                        if Panels.Main:IsOverOverlay(Window, MousePosition) then
+                            return
+                        end
                         local TitlePosition = Title.AbsolutePosition
                         local TitleSize = Title.AbsoluteSize
 
@@ -1157,6 +1409,7 @@ do
 
                     if Window.Bind and (Input.KeyCode == Window.Bind or Input.UserInputType == Window.Bind) then
                         MenuOpen = not MenuOpen
+                        Window:SetOpen(MenuOpen)
 
                         if MenuTween then
                             MenuTween:Cancel()
@@ -1419,6 +1672,7 @@ do
                 TabTitleOutline.Name = "Outline"
                 TabTitleOutline.Color = Theme.Outline.TextOut
                 TabTitleOutline.Parent = TabTitle
+                Themes:AddTabStroke(TabTitleOutline)
 
                 local TabHit = Instance.new("TextButton")
                 TabHit.Name = "Hit"
@@ -1705,6 +1959,7 @@ do
                 TabTitleOutline.Name = "Outline"
                 TabTitleOutline.Color = Theme.Outline.TextOut
                 TabTitleOutline.Parent = TabTitle
+                Themes:AddTabStroke(TabTitleOutline)
 
                 local TabHit = Instance.new("TextButton")
                 TabHit.Name = "Hit"
@@ -2259,6 +2514,7 @@ do
                 TabTitleOutline.Name = "Outline"
                 TabTitleOutline.Color = Theme.Outline.TextOut
                 TabTitleOutline.Parent = TabTitle
+                Themes:AddTabStroke(TabTitleOutline)
 
                 local TabHit = Instance.new("TextButton")
                 TabHit.Name = "Hit"
@@ -7370,6 +7626,10 @@ do
                         end)
                     end
 
+                    for _, Object in ipairs({ ColorBox, ColorBoxStroke, Field, SatLayer, VibLayer, FieldCursor, HueBar, HueCursor, AlphaFill, AlphaCursor }) do
+                        Themes:Ignore(Object)
+                    end
+
                     local FieldColorTween, FieldCursorTween, HueCursorTween, AlphaColorTween, AlphaCursorTween
 
                     function Colorpicker:Set(Value, Fire)
@@ -8070,7 +8330,8 @@ do
                     Root.AutomaticSize = Enum.AutomaticSize.X
                     Root.BackgroundColor3 = Theme.Backgrounds.First
                     Root.BorderSizePixel = 0
-                    Root.Position = UDim2.fromOffset(10, 10)
+                    Root.AnchorPoint = Vector2.new(0.5, 0)
+                    Root.Position = UDim2.new(0.5, 0, 0, 10)
                     Root.Size = UDim2.fromOffset(0, 38)
                     Root.ZIndex = 1000
                     Root.Parent = ScreenGui
@@ -8404,6 +8665,10 @@ do
                             return
                         end
 
+                        if not (Window.Open and Root.Visible) then
+                            return
+                        end
+
                         local Mouse = Input.Position
                         local Position = Root.AbsolutePosition
                         local Size = Root.AbsoluteSize
@@ -8462,7 +8727,7 @@ do
                     Root.AutomaticSize = Enum.AutomaticSize.Y
                     Root.BackgroundColor3 = Theme.Backgrounds.First
                     Root.BorderSizePixel = 0
-                    Root.Position = UDim2.new(0, 11, 0.7, 0)
+                    Root.Position = UDim2.new(0, 11, 0.5, 0)
                     Root.Size = UDim2.fromOffset(178, 0)
                     Root.Parent = ScreenGui
 
@@ -8698,6 +8963,7 @@ do
                         for _, Entry in ipairs(Keybinds.Entries) do
                             local Key = Entry.Toggle:GetKeybind()
                             local Enabled = Key ~= nil and Entry.Toggle:Get() == true
+                            Entry.Row.LayoutOrder = Entry.Toggle.Example and 1000 or 1
 
                             if Enabled then
                                 ActiveCount = ActiveCount + 1
@@ -8827,6 +9093,52 @@ do
                         Keybinds:Refresh()
                     end
 
+                    local ExampleStep = 0
+                    local function AddExample(Text, Key, IsShown)
+                        Keybinds:Add({
+                            Example = true,
+                            Title = { Text = Text },
+                            GetKeybind = function()
+                                return { Name = Key }
+                            end,
+                            Get = function()
+                                return Window.Open == true and IsShown()
+                            end
+                        })
+                    end
+
+                    -- The last two swap places, so the list animates without changing height
+                    AddExample("example hotkey", "E", function()
+                        return true
+                    end)
+                    AddExample("example hold", "Q", function()
+                        return ExampleStep % 2 == 0
+                    end)
+                    AddExample("example toggle", "V", function()
+                        return ExampleStep % 2 == 1
+                    end)
+
+                    local PreviewCycle = 0
+                    function Keybinds:SetPreview(Value)
+                        PreviewCycle = PreviewCycle + 1
+                        local Cycle = PreviewCycle
+                        Keybinds:Refresh()
+                        if not Value then
+                            return
+                        end
+
+                        task.spawn(function()
+                            while true do
+                                task.wait(1.2)
+                                if PreviewCycle ~= Cycle or not Root.Parent then
+                                    return
+                                end
+                                ExampleStep = ExampleStep + 1
+                                Keybinds:Refresh()
+                            end
+                        end)
+                    end
+
                     function Keybinds:Remove(Toggle)
                         for Index, Entry in ipairs(Keybinds.Entries) do
                             if Entry.Toggle == Toggle then
@@ -8846,6 +9158,10 @@ do
                             return
                         end
                         if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then
+                            return
+                        end
+
+                        if not (Window.Open and Root.Visible) then
                             return
                         end
 
@@ -8900,7 +9216,9 @@ do
 
                     local Notifications = {
                         Items = {},
-                        Window = Window
+                        Window = Window,
+                        Position = Vector2.new(12, 62),
+                        Enabled = Flags["Notifications"] ~= false
                     }
 
                     local function CreateFade(Parent, IncludeBackground)
@@ -8966,40 +9284,46 @@ do
                         end
                     end
 
-                    function Notifications:Layout()
-                        local Top = 12
-                        local Gap = 6
-                        local Watermark = Window.Watermark and Window.Watermark.Frame
+                    function Notifications:GetTarget(Frame, Y)
+                        local Limit = ScreenGui.AbsoluteSize.X - Frame.AbsoluteSize.X - 12
+                        return UDim2.fromOffset(math.round(math.max(12, math.min(Notifications.Position.X, Limit))), math.round(Y))
+                    end
 
-                        if Watermark and Watermark.Visible then
-                            local Position = Watermark.AbsolutePosition
-                            local Size = Watermark.AbsoluteSize
-                            if Position.X < 240 and Position.Y < 120 then
-                                Top = math.max(Top, Position.Y + Size.Y + 10)
-                            end
-                        end
-                        Top = Top + 50
+                    -- Slide off the left edge when docked there, otherwise a short slide next to the spot
+                    function Notifications:GetHidden(Frame, Target)
+                        local Docked = Target.X.Offset < 240
+                        local X = Docked and -math.max(180, Frame.AbsoluteSize.X) - 20 or Target.X.Offset - 40
+                        return UDim2.fromOffset(X, Target.Y.Offset)
+                    end
+
+                    function Notifications:Layout(Instant)
+                        local Top = Notifications.Position.Y
+                        local Gap = 6
 
                         for _, Item in ipairs(Notifications.Items) do
                             if Item.Frame.Parent then
-                                local Height = Item.Frame.AbsoluteSize.Y
-                                local Y = Top
-
-                                Item.Target = UDim2.fromOffset(12, math.round(Y))
+                                Item.Target = Notifications:GetTarget(Item.Frame, Top)
                                 if Item.Entered and Item.Frame.Position ~= Item.Target then
                                     if Item.Move then
                                         Item.Move:Cancel()
                                     end
-                                    Item.Move = Library:Animate(Item.Frame, Tweens.Default, {
-                                        Position = Item.Target
-                                    })
+                                    if Instant then
+                                        Item.Frame.Position = Item.Target
+                                    else
+                                        Item.Move = Library:Animate(Item.Frame, Tweens.Default, {
+                                            Position = Item.Target
+                                        })
+                                    end
                                 end
-                                Top = Y + Height + Gap
+                                Top = Top + Item.Frame.AbsoluteSize.Y + Gap
                             end
                         end
                     end
 
-                    function Notifications:Send(Value, Duration)
+                    function Notifications:Send(Value, Duration, Sample)
+                        if not Notifications.Enabled then
+                            return
+                        end
                         local Lifetime = math.max(0.25, tonumber(Duration) or 3)
 
                         local Frame = Instance.new("Frame")
@@ -9087,7 +9411,7 @@ do
                             Timeline = Timeline,
                             Entered = false
                         }
-                        table.insert(Notifications.Items, Item)
+                        table.insert(Notifications.Items, Sample and 1 or #Notifications.Items + 1, Item)
 
                         Frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
                             if Item.Entered then
@@ -9100,24 +9424,24 @@ do
 
                         Notifications:Layout()
                         local Target = Item.Target
-                        local Width = math.max(180, Frame.AbsoluteSize.X)
-                        Frame.Position = UDim2.fromOffset(-Width - 20, Target.Y.Offset)
+                        Frame.Position = Notifications:GetHidden(Frame, Target)
                         Item.Move = Library:Animate(Frame, Tweens.Default, {
                             Position = Target
                         })
                         Fade(true)
                         Item.Entered = true
 
-                        local LifetimeInfo = TweenInfo.new(Lifetime, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+                        local LifetimeInfo = TweenInfo.new(Lifetime, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, Sample and -1 or 0)
                         Item.Progress = Library:Animate(Timeline, LifetimeInfo, {
                             Size = UDim2.new(0, 0, 0, 1)
                         })
 
-                        task.delay(Lifetime, function()
-                            if not Frame.Parent then
+                        function Item:Close()
+                            if Item.Closed or not Frame.Parent then
                                 return
                             end
 
+                            Item.Closed = true
                             Item.Entered = false
                             for Index, Current in ipairs(Notifications.Items) do
                                 if Current == Item then
@@ -9131,7 +9455,7 @@ do
                                 Item.Move:Cancel()
                             end
                             Item.Move = Library:Animate(Frame, Tweens.Default, {
-                                Position = UDim2.fromOffset(-math.max(180, Frame.AbsoluteSize.X) - 20, Frame.Position.Y.Offset)
+                                Position = Notifications:GetHidden(Frame, Frame.Position)
                             })
                             Fade(false)
 
@@ -9141,10 +9465,64 @@ do
                                     Frame:Destroy()
                                 end
                             end)
-                        end)
+                        end
+
+                        if not Sample then
+                            task.delay(Lifetime, Item.Close)
+                        end
 
                         return Item
                     end
+
+                    function Notifications:SetPreview(Value)
+                        local Show = Value == true and Notifications.Enabled
+                        if Show and not Notifications.Sample then
+                            Notifications.Sample = Notifications:Send("example notification", 3, true)
+                        elseif not Show and Notifications.Sample then
+                            Notifications.Sample:Close()
+                            Notifications.Sample = nil
+                        end
+                    end
+
+                    function Notifications:SetEnabled(Value)
+                        Notifications.Enabled = Value == true
+                        Notifications:SetPreview(Window.Open)
+                    end
+
+                    local DragStart, StartPosition
+
+                    UserInputService.InputBegan:Connect(function(Input, Processed)
+                        local Sample = Notifications.Sample
+                        if Processed or not Sample then
+                            return
+                        end
+                        if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then
+                            return
+                        end
+
+                        local Mouse = Input.Position
+                        local Position, Size = Sample.Frame.AbsolutePosition, Sample.Frame.AbsoluteSize
+                        if Mouse.X >= Position.X and Mouse.X <= Position.X + Size.X
+                            and Mouse.Y >= Position.Y and Mouse.Y <= Position.Y + Size.Y then
+                            DragStart = Mouse
+                            StartPosition = Vector2.new(Sample.Frame.Position.X.Offset, Sample.Frame.Position.Y.Offset)
+                        end
+                    end)
+
+                    UserInputService.InputChanged:Connect(function(Input)
+                        if not DragStart or (Input.UserInputType ~= Enum.UserInputType.MouseMovement and Input.UserInputType ~= Enum.UserInputType.Touch) then
+                            return
+                        end
+                        local Delta = Input.Position - DragStart
+                        Notifications.Position = StartPosition + Vector2.new(Delta.X, Delta.Y)
+                        Notifications:Layout(true)
+                    end)
+
+                    UserInputService.InputEnded:Connect(function(Input)
+                        if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+                            DragStart = nil
+                        end
+                    end)
 
                     return Notifications
                 end
