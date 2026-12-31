@@ -263,6 +263,13 @@ do
                             end
                         end
 
+                        if Object:IsA("ScrollingFrame") then
+                            local Key = Themes:Resolve(Bindings, "ScrollBar", Object.ScrollBarImageColor3, Old, { "Accent" })
+                            if Key and Object.ScrollBarImageColor3 ~= New[Key] then
+                                Object.ScrollBarImageColor3 = New[Key]
+                            end
+                        end
+
                         if Object:IsA("TextLabel") or Object:IsA("TextButton") or Object:IsA("TextBox") then
                             local Key = Themes:Resolve(Bindings, "TextColor", Object.TextColor3, Old, { "Text.Normal", "Text.Unselected", "Text.Textbox", "Accent", "Backgrounds.First" })
                             if Key and Object.TextColor3 ~= New[Key] then
@@ -1681,7 +1688,7 @@ do
                     ColumnFrame.BottomImage = "rbxassetid://4796133259"
                     ColumnFrame.HorizontalScrollBarInset = Enum.ScrollBarInset.None
                     ColumnFrame.VerticalScrollBarInset = Enum.ScrollBarInset.None
-                    ColumnFrame.ScrollBarImageColor3 = Color3.fromRGB(100, 100, 100)
+                    ColumnFrame.ScrollBarImageColor3 = Theme.Accent
                     ColumnFrame.ScrollBarImageTransparency = 0
                     ColumnFrame.ScrollBarThickness = 2
                     ColumnFrame.ScrollingDirection = Enum.ScrollingDirection.Y
@@ -2788,12 +2795,12 @@ do
                 Gap = Gap or 0
                 local Theme = Themes.Default
 
-                local Clip = Library:Group(Owner.Elements)
+                local Clip = Instance.new("Frame")
                 Clip.Name = "Expand"
                 Clip.BackgroundTransparency = 1
                 Clip.BorderSizePixel = 0
                 Clip.Size = UDim2.new(1, 0, 0, 0)
-                Library:SetGroup(Clip, 1)
+                Clip.ClipsDescendants = true
                 Clip.Visible = false
                 Clip.LayoutOrder = #Owner.Elements:GetChildren()
                 Clip.Parent = Owner.Elements
@@ -2858,7 +2865,7 @@ do
                     local Rows = {}
                     for _, Child in ipairs(Elements:GetChildren()) do
                         -- Nested groups draw their own lines
-                        if Child:IsA("GuiObject") and Child.Visible and Child.Name ~= "Expand" and Child.Name ~= "Expand list" then
+                        if Child:IsA("GuiObject") and Child.Visible and Child.Name ~= "Expand" then
                             Rows[#Rows + 1] = Child
                         end
                     end
@@ -2909,8 +2916,7 @@ do
                             Expand.Tween:Cancel()
                         end
                         Expand.Tween = Library:Animate(Clip, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                            Size = UDim2.new(1, 0, 0, Height),
-                            GroupTransparency = 0
+                            Size = UDim2.new(1, 0, 0, Height)
                         })
                     end
                 end
@@ -2943,7 +2949,6 @@ do
                         Expand:Refresh()
                         if Instant then
                             Clip.Size = UDim2.new(1, 0, 0, Expand.Height)
-                            Library:SetGroup(Clip, 0)
                         end
                         return
                     end
@@ -2964,14 +2969,12 @@ do
 
                     if Instant then
                         Clip.Size = UDim2.new(1, 0, 0, 0)
-                        Library:SetGroup(Clip, 1)
                         Clip.Visible = false
                         return
                     end
 
                     Expand.Tween = Library:Animate(Clip, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                        Size = UDim2.new(1, 0, 0, 0),
-                        GroupTransparency = 1
+                        Size = UDim2.new(1, 0, 0, 0)
                     })
                     Expand.Tween.Completed:Connect(function()
                         if Expand.Cycle == Cycle and not Expand.Open then
@@ -3941,7 +3944,7 @@ do
                 local Preview = Instance.new("Frame")
                 Preview.Name = "Preview"
                 Preview.Position = Compact and UDim2.fromOffset(0, 0) or UDim2.fromOffset(9, 16)
-                Preview.Size = Compact and UDim2.fromScale(1, 1) or UDim2.new(1, -18, 0, 18)
+                Preview.Size = Compact and UDim2.new(1, 0, 0, 18) or UDim2.new(1, -18, 0, 18)
                 Preview.BackgroundColor3 = Theme.Backgrounds.First
                 Preview.BorderSizePixel = 0
                 Preview.Parent = Row
@@ -3968,7 +3971,7 @@ do
                 })
                 PreviewGradient.Parent = Preview
 
-                local ValueGroup = Library:Group(Preview)
+                local ValueGroup = Instance.new("Frame")
                 ValueGroup.Name = "Value"
                 ValueGroup.BackgroundTransparency = 1
                 ValueGroup.BorderSizePixel = 0
@@ -4144,7 +4147,7 @@ do
                 Scroll.BottomImage = "rbxassetid://4796133259"
                 Scroll.HorizontalScrollBarInset = Enum.ScrollBarInset.None
                 Scroll.VerticalScrollBarInset = Enum.ScrollBarInset.None
-                Scroll.ScrollBarImageColor3 = Color3.fromRGB(100, 100, 100)
+                Scroll.ScrollBarImageColor3 = Theme.Accent
                 Scroll.ScrollBarImageTransparency = 0
                 Scroll.ScrollBarThickness = 2
                 Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
@@ -4227,7 +4230,6 @@ do
                 end
 
                 local FadeTween
-                local PreviewFadeTween
                 local IconFadeTween
                 local IconInnerFadeTween
                 local IconOpen = false
@@ -4236,6 +4238,9 @@ do
                 local Expansions = {}
                 local ExpandHolder
                 local ExpandLayout
+                local RowHeight = Compact and 18 or 35
+                local RowTarget = RowHeight
+                local RowTween
 
                 local function FindOption(Value)
                     if type(Value) == "number" and Items[Value] ~= nil then
@@ -4258,13 +4263,20 @@ do
                         Last:SetLinked(false)
                     end
 
-                    local Height = ExpandLayout.AbsoluteContentSize.Y - 4
-                    local Showing = false
+                    -- The groups live inside the dropdown's row, so it grows from zero without a jump
+                    -- It has one animation of its own, following the groups would shake it by a pixel when they swap
+                    local Height = RowHeight
                     for _, Expand in Expansions do
-                        Showing = Showing or Expand.Frame.Visible
+                        if Expand.Open then
+                            Height = Height + Expand.Height
+                        end
                     end
-                    ExpandHolder.Visible = Showing
-                    ExpandHolder.Size = UDim2.new(1, 0, 0, math.max(Height, 0))
+                    if Height ~= RowTarget then
+                        RowTarget = Height
+                        RowTween = Library:Animate(Row, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                            Size = UDim2.new(1, 0, 0, Height)
+                        }, RowTween)
+                    end
                 end
 
                 function Dropdown:RefreshExpansions(Instant)
@@ -4321,9 +4333,8 @@ do
                         ExpandHolder.BackgroundTransparency = 1
                         ExpandHolder.BorderSizePixel = 0
                         ExpandHolder.Size = UDim2.new(1, 0, 0, 0)
-                        ExpandHolder.Visible = false
-                        ExpandHolder.LayoutOrder = #Owner.Elements:GetChildren()
-                        ExpandHolder.Parent = Owner.Elements
+                        ExpandHolder.Position = UDim2.fromOffset(0, RowHeight + 4)
+                        ExpandHolder.Parent = Row
 
                         ExpandLayout = Instance.new("UIListLayout")
                         ExpandLayout.FillDirection = Enum.FillDirection.Vertical
@@ -4349,7 +4360,6 @@ do
                         Group.Frame.LayoutOrder = Index
                     end
 
-                    Expand.Frame:GetPropertyChangedSignal("Visible"):Connect(RefreshHolder)
                     Dropdown:RefreshExpansions(true)
                     return Expand
                 end
@@ -4398,12 +4408,6 @@ do
 
                     if ValueLabel.Text ~= NewText then
                         ValueLabel.Text = NewText
-
-                        if PreviewFadeTween then PreviewFadeTween:Cancel() end
-                        Library:SetGroup(ValueGroup, 1)
-                        PreviewFadeTween = Library:Animate(ValueGroup, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                            GroupTransparency = 0
-                        })
                     end
                 end
 
@@ -5707,7 +5711,7 @@ do
                 Scroll.BottomImage = "rbxassetid://4796133259"
                 Scroll.HorizontalScrollBarInset = Enum.ScrollBarInset.None
                 Scroll.VerticalScrollBarInset = Enum.ScrollBarInset.None
-                Scroll.ScrollBarImageColor3 = Color3.fromRGB(100, 100, 100)
+                Scroll.ScrollBarImageColor3 = Theme.Accent
                 Scroll.ScrollBarImageTransparency = 0
                 Scroll.ScrollBarThickness = 2
                 Scroll.ScrollingDirection = Enum.ScrollingDirection.XY
@@ -6308,7 +6312,7 @@ do
                 Scroll.BottomImage = "rbxassetid://4796133259"
                 Scroll.HorizontalScrollBarInset = Enum.ScrollBarInset.None
                 Scroll.VerticalScrollBarInset = Enum.ScrollBarInset.None
-                Scroll.ScrollBarImageColor3 = Color3.fromRGB(100, 100, 100)
+                Scroll.ScrollBarImageColor3 = Theme.Accent
                 Scroll.ScrollBarImageTransparency = 0
                 Scroll.ScrollBarThickness = 2
                 Scroll.ScrollingDirection = Enum.ScrollingDirection.Y
@@ -6817,6 +6821,13 @@ do
                 FillInline.BorderStrokePosition = Enum.BorderStrokePosition.Inner
                 FillInline.Parent = Fill
 
+                -- The outline needs two pixels, on a thinner fill it would be drawn past the slider's edge
+                local function RefreshFillInline()
+                    FillInline.Enabled = Fill.AbsoluteSize.X >= 2
+                end
+                Fill:GetPropertyChangedSignal("AbsoluteSize"):Connect(RefreshFillInline)
+                RefreshFillInline()
+
                 local Title = Instance.new("TextLabel")
                 Title.Name = "Slider title"
                 Title.FontFace = Assets.Fonts.Regular
@@ -7247,6 +7258,13 @@ do
                 FillInline.Color = Theme.Accent
                 FillInline.BorderStrokePosition = Enum.BorderStrokePosition.Inner
                 FillInline.Parent = Fill
+
+                -- The outline needs two pixels, on a thinner fill it would be drawn past the slider's edge
+                local function RefreshFillInline()
+                    FillInline.Enabled = Fill.AbsoluteSize.X >= 2
+                end
+                Fill:GetPropertyChangedSignal("AbsoluteSize"):Connect(RefreshFillInline)
+                RefreshFillInline()
 
                 local Title = Instance.new("TextLabel")
                 Title.Name = "Range slider title"
