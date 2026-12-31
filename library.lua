@@ -57,27 +57,27 @@ do
 
 
                 Backgrounds = {
-                    First = Color3.fromRGB(34, 32, 41),
-                    Second = Color3.fromRGB(27, 25, 31)
+                    First = Color3.fromRGB(17, 18, 22),
+                    Second = Color3.fromRGB(10, 11, 14)
                 },
 
 
                 Gradients = {
-                    Normal = Color3.fromRGB(154, 154, 154),
+                    Normal = Color3.fromRGB(185, 185, 190),
                 },
 
 
                 Outline = {
                     Out = Color3.fromRGB(0, 0, 0),
-                    In = Color3.fromRGB(58, 55, 66),
+                    In = Color3.fromRGB(40, 42, 51),
                     TextOut = Color3.fromRGB(0, 0, 0)
                 },
 
 
                 Text = {
-                    Normal = Color3.fromRGB(230, 229, 233),
-                    Unselected = Color3.fromRGB(200, 199, 203),
-                    Textbox = Color3.fromRGB(118, 118, 120)
+                    Normal = Color3.fromRGB(242, 242, 247),
+                    Unselected = Color3.fromRGB(156, 158, 171),
+                    Textbox = Color3.fromRGB(92, 94, 106)
                 },
             }
         }
@@ -98,15 +98,15 @@ do
         Themes.Presets = {
             Default = {
                 ["Accent"] = "#CCCCFF",
-                ["Backgrounds.First"] = "#222029",
-                ["Backgrounds.Second"] = "#1B191F",
-                ["Gradients.Normal"] = "#9A9A9A",
+                ["Backgrounds.First"] = "#111216",
+                ["Backgrounds.Second"] = "#0A0B0E",
+                ["Gradients.Normal"] = "#B9B9BE",
                 ["Outline.Out"] = "#000000",
-                ["Outline.In"] = "#3A3742",
+                ["Outline.In"] = "#282A33",
                 ["Outline.TextOut"] = "#000000",
-                ["Text.Normal"] = "#E6E5E9",
-                ["Text.Unselected"] = "#C8C7CB",
-                ["Text.Textbox"] = "#767678"
+                ["Text.Normal"] = "#F2F2F7",
+                ["Text.Unselected"] = "#9C9EAB",
+                ["Text.Textbox"] = "#5C5E6A"
             }
         }
 
