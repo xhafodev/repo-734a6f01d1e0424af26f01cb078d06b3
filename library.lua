@@ -9346,7 +9346,15 @@ do
                         Offset = Vector2.new(1, 0)
                     })
 
+                    -- Who the script says is using it, 0 when it doesn't know
+                    local UserId = Window.Config.UserId or Library.UserId
+                    if type(UserId) == "number" then
+                        UserId = string.format("%.0f", UserId)
+                    end
+                    UserId = tostring(UserId or ""):gsub("[^%w_%-]", "")
+
                     local Metrics = {
+                        { Name = "Uid", Text = "uid : " .. (UserId ~= "" and UserId or "0") },
                         { Name = "Fps", Text = '<font color="#00e600">0</font> fps' },
                         { Name = "Ping", Text = '<font color="#c0e600">0</font> ms' },
                         { Name = "Players", Text = "0/0 players" }
@@ -9407,7 +9415,7 @@ do
                             FpsLabel = Label
                         elseif Info.Name == "Ping" then
                             PingLabel = Label
-                        else
+                        elseif Info.Name == "Players" then
                             PlayersLabel = Label
                         end
                     end
