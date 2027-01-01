@@ -772,6 +772,7 @@ do
             LastTheme = Root .. "/theme.txt",
             Game = GameRoot,
             Configs = GameRoot .. "/Configs",
+            AutoConfig = GameRoot .. "/autoload.txt",
             Extensions = GameRoot .. "/Extensions"
         }
 
@@ -1528,6 +1529,78 @@ do
             return type(Flag) == "string" and Flag:sub(1, 6) == "Theme_"
         end
 
+        local function ReadConfig(Path)
+            local Success, Data = pcall(function()
+                return HttpService:JSONDecode(readfile(Path))
+            end)
+            if not Success or type(Data) ~= "table" then
+                return nil
+            end
+            local Values = Data.Flags or Data
+            return type(Values) == "table" and Values or nil
+        end
+
+        -- Takes what it could set out of the values, so what's left had no control yet
+        local function ApplyConfig(Values)
+            for Flag, Value in table.clone(Values) do
+                local Entry = Components[Flag]
+                if Entry and Entry.Set then
+                    Values[Flag] = nil
+                    if not IsThemeFlag(Flag) then
+                        pcall(Entry.Set, Value)
+                    end
+                end
+            end
+        end
+
+        -- The config that loads by itself in this game, nil when there is none
+        function Library:GetAutoConfig()
+            local Success, Name = pcall(readfile, Assets.Folders.AutoConfig)
+            if Success and Name ~= "" and isfile(Assets.Folders.Configs .. "/" .. Name .. ".cfg") then
+                return Name
+            end
+            return nil
+        end
+
+        function Library:SetAutoConfig(Name)
+            return (pcall(writefile, Assets.Folders.AutoConfig, Name or ""))
+        end
+
+        -- The window is made before the script adds its own controls, so this waits until no new ones show up.
+        -- What comes even later, from an extension for example, still gets its value
+        function Library:RunAutoConfig(Window, Loaded)
+            local Name = Library:GetAutoConfig()
+            local Values = Name and ReadConfig(Assets.Folders.Configs .. "/" .. Name .. ".cfg")
+            if not Values then
+                return
+            end
+
+            task.spawn(function()
+                local Started = os.clock()
+                local Count, Changed = 0, Started
+                local Ready = false
+                while os.clock() - Started < 15 and next(Values) do
+                    task.wait(0.05)
+                    if not Window.ScreenGui.Parent then
+                        return
+                    end
+                    local Now = 0
+                    for _ in Components do
+                        Now = Now + 1
+                    end
+                    if Now ~= Count then
+                        Count, Changed = Now, os.clock()
+                    elseif os.clock() - Changed > 0.25 then
+                        ApplyConfig(Values)
+                        if not Ready then
+                            Ready = true
+                            Loaded(Name)
+                        end
+                    end
+                end
+            end)
+        end
+
         function Library:Config(Action, Method)
             local Folder = Assets.Folders.Configs
 
@@ -1590,22 +1663,11 @@ do
                 if not isfile(Path) then
                     return false
                 end
-                local Success, Data = pcall(function()
-                    return HttpService:JSONDecode(readfile(Path))
-                end)
-                if not Success or type(Data) ~= "table" then
+                local Values = ReadConfig(Path)
+                if not Values then
                     return false
                 end
-                local Values = Data.Flags or Data
-                if type(Values) ~= "table" then
-                    return false
-                end
-                for Flag, Value in pairs(Values) do
-                    local Entry = Components[Flag]
-                    if Entry and Entry.Set and not IsThemeFlag(Flag) then
-                        pcall(Entry.Set, Value)
-                    end
-                end
+                ApplyConfig(Values)
                 return true
             elseif Action == "Delete" then
                 if not isfile(Path) then
@@ -12439,13 +12501,19 @@ extension:tab({
         -- configs are kept per game, themes are the same in every game (spectralhook/themes)
         function Panels.Pages:Configs(Window)
             local Tab, SubTab, Section, Color
-            local NameBox, Names, ConfigList, ManageButtons, ConfigActions, ThemeList
+            local NameBox, Names, ConfigList, AutoList, ManageButtons, ConfigActions, ThemeList
 
             Tab = Window:BuiltInTab({ Name = "configs" })
             do
                 SubTab = Tab:SubTab({ Name = "configs" })
                 do
                     Names = Library:Config("List")
+
+                    local function AutoItems()
+                        local Items = Library:Config("List")
+                        table.insert(Items, 1, "none")
+                        return Items
+                    end
 
                     Section = SubTab:Section({ Name = "configs", Column = 1 })
                     do
@@ -12477,6 +12545,7 @@ extension:tab({
                                 if Library:Config("New", ConfigName) then
                                     local NewNames = Library:Config("List")
                                     ConfigList:SetItems(NewNames)
+                                    AutoList:SetItems(AutoItems())
                                     ConfigList:Set(ConfigName, false)
                                     NameBox:Set(ConfigName, false)
                                 end
@@ -12489,6 +12558,10 @@ extension:tab({
                                     if Library:Config("Delete", NameBox:Get()) then
                                         local NewNames = Library:Config("List")
                                         ConfigList:SetItems(NewNames)
+                                        AutoList:SetItems(AutoItems())
+                                        if not Library:GetAutoConfig() then
+                                            Library:SetAutoConfig(nil)
+                                        end
                                         local NextName = NewNames[1]
                                         if NextName then
                                             ConfigList:Set(NextName, false)
@@ -12515,6 +12588,28 @@ extension:tab({
                                 end
                             })
                         end
+
+                        AutoList = Section:Dropdown({
+                            Name = "autoload",
+                            Items = AutoItems(),
+                            Default = Library:GetAutoConfig() or "none",
+                            Inline = true,
+                            Callback = function(Value)
+                                Library:SetAutoConfig(Value ~= "none" and Value or nil)
+                            end
+                        })
+                        -- Configs can also be put in the folder by hand
+                        local OpenAutoList = AutoList.Open
+                        function AutoList:Open()
+                            AutoList:SetItems(AutoItems())
+                            OpenAutoList(AutoList)
+                        end
+
+                        Library:RunAutoConfig(Window, function(Name)
+                            ConfigList:Set(Name, false)
+                            NameBox:Set(Name, false)
+                            Window:Notify("loaded " .. Name, 3)
+                        end)
                     end
                 end
 
