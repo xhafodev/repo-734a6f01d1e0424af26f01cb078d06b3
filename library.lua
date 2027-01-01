@@ -212,7 +212,6 @@ do
         end
 
         Themes.Roots = {}
-        Themes.Bindings = {}
         Themes.Ignored = {}
         Themes.IgnoredTrees = setmetatable({}, { __mode = "k" })
         Themes.Pickers = {}
@@ -318,134 +317,386 @@ do
             Themes.IgnoredTrees[Object] = true
         end
 
-        -- States change an object's color (toggled, selected), so the saved key only wins while it still matches
-        function Themes:Resolve(Bindings, Slot, Color, Old, Candidates)
-            local Saved = Bindings[Slot]
-            if Saved and Old[Saved] == Color then
-                return Saved
-            end
-            for _, Candidate in ipairs(Candidates) do
-                if Old[Candidate] == Color then
-                    Bindings[Slot] = Candidate
-                    return Candidate
-                end
-            end
-            return Saved
+        -- A window has thousands of objects, so reading them all on every color change is far too slow.
+        -- Every colored property has a slot that knows which theme color it shows, and a change only paints the slots
+        -- of that color, once a frame. States change colors too (toggled, selected), so a pass over everything runs
+        -- next to it, a bit every frame, and moves those slots to the color they show now.
+        -- Painting what's hidden (closed popups, other tabs) costs the most and nobody sees it, so that waits until
+        -- it shows or until the color stops changing
+        local PassBudget = 0.0015
+        local SettleTime = 0.6
+
+        local Slots = {}
+        local Users = {}
+        local Painted = {}
+        local History = {}
+        local Skipped = {}
+        local Areas = {}
+        local Stamp = 0
+        local Pass
+        local Driver
+        local LastChange = 0
+        local LastPass = 0
+        local Settled = true
+
+        for _, Field in Themes.Fields do
+            Users[Field.Key] = {}
+            History[Field.Key] = {}
+            Painted[Field.Key] = Themes:Get(Field.Key)
         end
 
-        function Themes:Apply(Old)
-            local New = Themes:Snapshot()
+        local Fill = { "BackgroundColor3", { "Backgrounds.First", "Backgrounds.Second", "Accent", "Outline.In" } }
+        local ScrollBar = { "ScrollBarImageColor3", { "Accent" } }
+        local Text = { "TextColor3", { "Text.Normal", "Text.Unselected", "Text.Textbox", "Accent", "Backgrounds.First" } }
+        local Image = { "ImageColor3", { "Text.Unselected", "Text.Normal", "Accent" } }
+        local Stroke = { "Color", { "Outline.Out", "Outline.In", "Accent" } }
+        local TextStroke = { "Color", { "Outline.TextOut", "Accent", "Outline.In", "Outline.Out" } }
+        local Gradient = { "Gradient" }
 
-            local Skipped = {}
+        local Classes = {
+            Frame = { Fill },
+            CanvasGroup = { Fill },
+            ViewportFrame = { Fill },
+            VideoFrame = { Fill },
+            ScrollingFrame = { Fill, ScrollBar },
+            TextLabel = { Fill, Text },
+            TextButton = { Fill, Text },
+            TextBox = { Fill, Text },
+            ImageLabel = { Fill, Image },
+            ImageButton = { Fill, Image },
+            UIStroke = { Stroke },
+            UIGradient = { Gradient }
+        }
+        local TextClasses = { TextLabel = true, TextButton = true, TextBox = true }
+        local White = Color3.new(1, 1, 1)
+
+        local function Pack(Color)
+            return math.floor(Color.R * 255 + 0.5) * 65536 + math.floor(Color.G * 255 + 0.5) * 256 + math.floor(Color.B * 255 + 0.5)
+        end
+
+        local function Bind(Slot, Key)
+            if Slot.Key ~= Key then
+                if Slot.Key then
+                    Users[Slot.Key][Slot] = nil
+                end
+                Slot.Key = Key
+                if Key then
+                    Users[Key][Slot] = true
+                end
+            end
+            Slot.Color = Key and Painted[Key]
+        end
+
+        -- Only when it still has the color it was given last, a state can have changed it since
+        local function PaintSlot(Slot)
+            local Object, Color = Slot.Object, Painted[Slot.Key]
+            if Slot.Color == Color or Themes.Ignored[Object] or Skipped[Object] then
+                return
+            end
+            if Slot.Candidates then
+                if Object[Slot.Property] == Slot.Color then
+                    Object[Slot.Property] = Color
+                    Slot.Color = Color
+                end
+                return
+            end
+            local Points = Object.Color.Keypoints
+            if Points[2] then
+                Points[2] = ColorSequenceKeypoint.new(Points[2].Time, Color)
+                Object.Color = ColorSequence.new(Points)
+            end
+            Slot.Color = Color
+        end
+
+        -- Finds the theme color a slot shows. Colors from a moment ago count too, an animation can still end on one
+        local function CheckSlot(Slot)
+            local Property, Candidates = Slot.Property, Slot.Candidates
+            if not Candidates then
+                if Slot.Key then
+                    PaintSlot(Slot)
+                else
+                    local Points = Slot.Object.Color.Keypoints
+                    if #Points == 3 and Points[1].Value == White and Points[2].Value == Painted["Accent"] and Points[3].Value == White then
+                        Bind(Slot, "Accent")
+                    elseif #Points == 2 and Points[2].Value == Painted["Gradients.Normal"] then
+                        Bind(Slot, "Gradients.Normal")
+                    end
+                end
+                return
+            end
+
+            local Color, Key = Slot.Object[Property], Slot.Key
+            if Key then
+                if Color == Painted[Key] then
+                    Slot.Color = Color
+                    return
+                elseif Color == Slot.Color then
+                    PaintSlot(Slot)
+                    return
+                end
+            end
+            for _, Candidate in Candidates do
+                if Color == Painted[Candidate] then
+                    Bind(Slot, Candidate)
+                    return
+                end
+            end
+            if Settled or not Key then
+                return
+            end
+
+            local Packed = Pack(Color)
+            if not History[Key][Packed] then
+                Key = nil
+                for _, Candidate in Candidates do
+                    if History[Candidate][Packed] then
+                        Key = Candidate
+                        break
+                    end
+                end
+            end
+            if Key then
+                Bind(Slot, Key)
+                Slot.Object[Property] = Painted[Key]
+            end
+        end
+
+        local function CheckObject(Object, Area)
+            local List = Slots[Object]
+            if not List then
+                local Class = Classes[Object.ClassName]
+                if not Class then
+                    return
+                end
+                List = {}
+                for Index, Kind in Class do
+                    if Kind == Stroke then
+                        local Parent = Object.Parent
+                        Kind = Parent and TextClasses[Parent.ClassName] and TextStroke or Stroke
+                    end
+                    List[Index] = { Object = Object, Property = Kind[1], Candidates = Kind[2] }
+                end
+                Slots[Object] = List
+            end
+            List.Stamp = Stamp
+            for _, Slot in ipairs(List) do
+                Slot.Area = Area
+            end
+            if not Themes.Ignored[Object] and not Skipped[Object] then
+                for _, Slot in ipairs(List) do
+                    CheckSlot(Slot)
+                end
+            end
+        end
+
+        -- A full pass also goes through what's hidden
+        local function StartPass(Full)
+            Stamp = Stamp + 1
+            LastPass = os.clock()
+            table.clear(Skipped)
             for Tree in Themes.IgnoredTrees do
                 Skipped[Tree] = true
                 for _, Object in Tree:GetDescendants() do
                     Skipped[Object] = true
                 end
             end
+            if Full then
+                table.clear(Areas)
+            end
+            Pass = { Stack = {}, Hidden = {}, Index = 0, Full = Full, Started = LastPass }
+            for _, Root in Themes.Roots do
+                if Root.Parent then
+                    table.insert(Pass.Stack, Root)
+                end
+            end
+        end
 
-            for _, Root in ipairs(Themes.Roots) do
-                if Root and Root.Parent then
-                    for _, Object in ipairs(Root:GetDescendants()) do
-                        if Themes.Ignored[Object] or Skipped[Object] then
-                            continue
-                        end
+        local function HideArea(Object)
+            -- Parked things show by moving out of there
+            if Object.Name == "Parked" then
+                for _, Child in Object:GetChildren() do
+                    if not Areas[Child] then
+                        Areas[Child] = { Parent = Object, Objects = Child:GetDescendants() }
+                        table.insert(Areas[Child].Objects, Child)
+                        table.insert(Pass.Hidden, Child)
+                    end
+                end
+            elseif not Areas[Object] then
+                Areas[Object] = { Objects = Object:GetDescendants() }
+                table.insert(Areas[Object].Objects, Object)
+                table.insert(Pass.Hidden, Object)
+            end
+        end
 
-                        local Bindings = Themes.Bindings[Object]
-                        if not Bindings then
-                            Bindings = {}
-                            Themes.Bindings[Object] = Bindings
-                        end
+        -- Returns if it got to the end
+        local function StepPass(Budget)
+            local Start = os.clock()
+            local Count = 0
+            local Stack, Hidden = Pass.Stack, Pass.Hidden
+            while true do
+                Count = Count + 1
+                if Budget and Count % 32 == 0 and os.clock() - Start > Budget then
+                    return false
+                end
 
-                        if Object:IsA("GuiObject") then
-                            local Key = Themes:Resolve(Bindings, "Fill", Object.BackgroundColor3, Old, { "Backgrounds.First", "Backgrounds.Second", "Accent", "Outline.In" })
-                            if Key and Object.BackgroundColor3 ~= New[Key] then
-                                Object.BackgroundColor3 = New[Key]
+                local Object = table.remove(Stack)
+                if Object then
+                    local Class = Classes[Object.ClassName]
+                    if Class and Class[1] == Fill and not Object.Visible then
+                        HideArea(Object)
+                    else
+                        CheckObject(Object)
+                        if not Object:IsA("ViewportFrame") then
+                            for _, Child in Object:GetChildren() do
+                                table.insert(Stack, Child)
                             end
                         end
+                    end
+                    continue
+                end
 
-                        if Object:IsA("ScrollingFrame") then
-                            local Key = Themes:Resolve(Bindings, "ScrollBar", Object.ScrollBarImageColor3, Old, { "Accent" })
-                            if Key and Object.ScrollBarImageColor3 ~= New[Key] then
-                                Object.ScrollBarImageColor3 = New[Key]
-                            end
+                local Key = Hidden[#Hidden]
+                if not Key then
+                    break
+                end
+                local Area = Areas[Key]
+                Pass.Index = Pass.Index + 1
+                local Item = Area and Area.Objects[Pass.Index]
+                if not Item then
+                    table.remove(Hidden)
+                    Pass.Index = 0
+                elseif Pass.Full then
+                    CheckObject(Item, Key)
+                elseif Slots[Item] then
+                    for _, Slot in ipairs(Slots[Item]) do
+                        Slot.Area = Key
+                    end
+                end
+            end
+
+            -- What's gone from the window is forgotten
+            if Pass.Full then
+                for Object, List in Slots do
+                    if List.Stamp ~= Stamp then
+                        for _, Slot in ipairs(List) do
+                            Bind(Slot, nil)
                         end
+                        Slots[Object] = nil
+                    end
+                end
+            end
+            Pass = nil
+            return true
+        end
 
-                        if Object:IsA("TextLabel") or Object:IsA("TextButton") or Object:IsA("TextBox") then
-                            local Key = Themes:Resolve(Bindings, "TextColor", Object.TextColor3, Old, { "Text.Normal", "Text.Unselected", "Text.Textbox", "Accent", "Backgrounds.First" })
-                            if Key and Object.TextColor3 ~= New[Key] then
-                                Object.TextColor3 = New[Key]
-                            end
-                        end
-
-                        if Object:IsA("UIStroke") then
-                            local Parent = Object.Parent
-                            local IsText = Parent and (Parent:IsA("TextLabel") or Parent:IsA("TextButton") or Parent:IsA("TextBox"))
-                            local Key = Themes:Resolve(Bindings, "Stroke", Object.Color, Old, IsText
-                                and { "Outline.TextOut", "Accent", "Outline.In", "Outline.Out" }
-                                or { "Outline.Out", "Outline.In", "Accent" })
-                            if Key and Object.Color ~= New[Key] then
-                                Object.Color = New[Key]
-                            end
-                        end
-
-                        if Object:IsA("UIGradient") then
-                            local Mode = Bindings.Gradient
-                            local Points = Object.Color.Keypoints
-                            if not Mode then
-                                if #Points == 3 and Points[1].Value == Color3.new(1, 1, 1) and Points[2].Value == Old["Accent"] and Points[3].Value == Color3.new(1, 1, 1) then
-                                    Mode = "Accent"
-                                    Bindings.Gradient = Mode
-                                elseif #Points == 2 and Points[2].Value == Old["Gradients.Normal"] then
-                                    Mode = "Normal"
-                                    Bindings.Gradient = Mode
-                                end
-                            end
-                            if Mode then
-                                local Sequence = {}
-                                for Index, Point in ipairs(Points) do
-                                    local Color = Point.Value
-                                    if Mode == "Accent" and Index == 2 then
-                                        Color = New["Accent"]
-                                    elseif Mode == "Normal" and Index == 2 then
-                                        Color = New["Gradients.Normal"]
-                                    end
-                                    Sequence[Index] = ColorSequenceKeypoint.new(Point.Time, Color)
-                                end
-                                Object.Color = ColorSequence.new(Sequence)
-                            end
-                        end
-
-                        if Object:IsA("ImageLabel") or Object:IsA("ImageButton") then
-                            local Key = Themes:Resolve(Bindings, "ImageColor", Object.ImageColor3, Old, { "Text.Unselected", "Text.Normal", "Accent" })
-                            if Key and Object.ImageColor3 ~= New[Key] then
-                                Object.ImageColor3 = New[Key]
+        -- What shows again gets the colors it missed
+        local function ShowAreas()
+            for Object, Area in Areas do
+                local Shown
+                if Area.Parent then
+                    Shown = Object.Parent ~= Area.Parent
+                else
+                    Shown = Object.Visible
+                end
+                if Shown then
+                    Areas[Object] = nil
+                    for _, Item in Area.Objects do
+                        for _, Slot in ipairs(Slots[Item] or {}) do
+                            Slot.Area = nil
+                            if Slot.Key then
+                                PaintSlot(Slot)
                             end
                         end
                     end
                 end
             end
+        end
 
-            for Key, Picker in pairs(Themes.Pickers) do
+        local function Paint(Everything)
+            local Changed = false
+            for Key, Old in Painted do
+                local New = Themes:Get(Key)
+                if New ~= Old then
+                    Changed = true
+                    Painted[Key] = New
+                    History[Key][Pack(Old)] = true
+                    for Slot in Users[Key] do
+                        if Everything or not Slot.Area then
+                            PaintSlot(Slot)
+                        end
+                    end
+                end
+            end
+            if not Changed then
+                return
+            end
+            Settled = false
+            LastChange = os.clock()
+
+            for Key, Picker in Themes.Pickers do
                 local Color = Themes:Get(Key)
-                if Picker and Picker.Color ~= Color then
+                if Picker.Color ~= Color then
                     Picker:Set(Color, false)
                 end
             end
-
-            for _, Listener in ipairs(Themes.Listeners) do
+            for _, Listener in table.clone(Themes.Listeners) do
                 pcall(Listener)
             end
         end
 
+        local function Step()
+            Paint()
+            ShowAreas()
+
+            local Now = os.clock()
+            local Done = Now - LastChange > SettleTime
+            if Pass and Done and not Pass.Full then
+                Pass = nil
+            end
+            if Pass then
+                -- A color that changes again makes the full pass pointless, it would paint what's hidden
+                if Pass.Full and LastChange > Pass.Started then
+                    Pass = nil
+                elseif StepPass(PassBudget) and Done then
+                    Settled = true
+                    for _, Colors in History do
+                        table.clear(Colors)
+                    end
+                    table.clear(Areas)
+                    Driver:Disconnect()
+                    Driver = nil
+                end
+            elseif Done then
+                StartPass(true)
+            elseif Now - LastPass > 0.25 then
+                StartPass(false)
+            end
+        end
+
+        local function Wake()
+            if not Driver then
+                Driver = RunService.PreRender:Connect(Step)
+            end
+        end
+
+        -- Gets to know a new window while nothing is happening, so the first color change is fast too
+        function Themes:AddRoot(Root)
+            table.insert(Themes.Roots, Root)
+            task.delay(1, function()
+                if Root.Parent then
+                    Wake()
+                end
+            end)
+        end
+
+        -- Everything that uses the color is painted in the next frame, however often it is set until then
         function Themes:SetColor(Key, Color)
             if typeof(Color) ~= "Color3" then
                 return
             end
-            local Old = Themes:Snapshot()
             Themes:Set(Key, Color)
             Themes.Current = "Custom"
-            Themes:Apply(Old)
+            Wake()
         end
 
         function Themes:LoadPalette(Palette, Name)
@@ -453,7 +704,11 @@ do
                 return false
             end
 
-            local Old = Themes:Snapshot()
+            -- Two themes can use the same color for different things, so everything has to be known before they swap
+            Paint(true)
+            StartPass(true)
+            StepPass()
+
             for _, Field in ipairs(Themes.Fields) do
                 local Color = Palette[Field.Key] and Themes:FromHex(Palette[Field.Key])
                 if Color then
@@ -461,7 +716,8 @@ do
                 end
             end
             Themes.Current = Name
-            Themes:Apply(Old)
+            Paint(true)
+            Wake()
             return true
         end
 
@@ -562,11 +818,29 @@ do
             return Start == "\0\1\0\0" or Start == "OTTO" or Start == "true"
         end
 
+        -- MSSansSerifBitmapBold with the characters it didn't have (/ . , ? and more), Roblox drew those in a blurry font
+        local BoldFont = "AAEAAAAKAIAAAwAgT1MvMo0Ad9oAAAEoAAAAYGNtYXAFnwR1AAADEAAAAJJnbHlmKhKZMAAABGwAABoEaGVhZCtskuYAAACsAAAANmhoZWEejgkdAAAA5AAAACRobXR4kU0S5AAAAYgAAAGIbG9jYVAdSVsAAAOkAAAAxm1heHAAagA+AAABCAAAACBuYW1lDZthswAAHnAAAAb8cG9zdAGcAMwAACVsAAAAIAABAAAAAQAAtidTEV8PPPUAAhAAAAAAANT4qOEAAAAA512RZv6M/RcRdA6LAAAACAACAAAAAAAAAAEAAA6L/RgAABLo/oz4uhF0AAEAAAAAAAAAAAAAAAAAAABiAAEAAABiADwABwAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAgebAZAABQAECAAIAAAA/owIAAgAAAAIAADMAzMAAAAABAAAAAAAAAAAAAABAAAAAAAAAAAAAAAARlNUUgBAACAAfg0X/RgAAA6LAugAAAABAAAAAAi6DRcAAAAgAAAF0QAAAAAAAARdAAAEXQAABF0AAAuiAAAKLgAADRcAAAouAAAF0QAABdEAAAdFAXQKLgAAB0UAAAouAAAKLgAACi4AAAouAAAKLgAACi4AAAouAAAKLgAABF0AAAXRAAARdAAADRcAAAouAAALogAAC6IAAAouAAAKLgAAC6IAAAuiAAAEXQAACLoAAAuiAAAKLgAADRcAAAuiAAALogAAC6IAAAuiAAALogAACi4AAAouAAALogAADRcAABLoAAANFwAADRcAAA0XAAAF0QAABdEAAAouAAAF0QAACi4AAAouAAAKLgAACi4AAAouAAAF0QAACi4AAAouAAAEXQAABF0AAAouAAAEXQAADRcAAAouAAAKLgAACi4AAAouAAAF0QAACLoAAAXRAAAKLgAACi4AAA0XAAAIugAACLr+jAi6AAAHRQAAB0UAAAuiAAAIugF0BF0BdAdGAXQKLwF0BdEBdAdGAXQIugF0Ci8BdAovAXQKLwF0Ci8BdAi6AXQKLwAABF0BdAAAAAIAAAADAAAAFAADAAEAAAAUAAQAfgAAABAAEAADAAAALwA7AD8AWwBfAHsAfv//AAAAIAAwADwAQABcAGAAfP//AAD/3AAf/9gAAP/WAAAAAQAQAAAAAAAAACgAAAAsAAAAAwAEAFQABQAGAAcACABVAAkACgBWAFcAWAALAFkAWgBfADQANQBgAGEAUgBTAAAAAAAyADIAMgAyAEYAgAC4ASIBUwFtAYYBlAG2AckB/AItAlUCfQKrAs0DAwMxA0UDYAOvA90EBwQsBFQEbASBBKkEwQTNBOYFHAUrBU8FcwWVBbQF4gYHBjgGSwZkBo8GxgcOBzkHbweCB5UHtAfIB+0IDAgxCFAIewiTCLgI0wjnCPwJJgkyCU0JZQmHCaYJxQnUCgsKJAo9ClwKgQqlCsgK7AsSCzcLVgtrC3kLlwu1C8sL2Av9DDoMUAyNDMIM5wz0DQIAAAAFAAAAAA0XDRcAAwAHAAsAEgAWAAABESERAREhEQERIREBESEiBwYVAREhEQaL/esEKvvWAhX96wQq/evdmp77ig0XAdsCFf3rAnACFP3sAmwCFP3sAm8CEZqd2vbaDRfy6QAAAgAAAAAC6A0XAAMABwAAMREhEQERIREC6P0YAugBdP6MAugKL/XRAAIAAAAACi4NFwADAB8AAAERIREBESERIREhESERIREhESERIREhESERIREhESERBdH+jP0X/owBdP6MAXQC6QF0AukBdP6MAXT+jP0X/owEXQRd+6P7owLoAXUEXQF0Aun9FwLp/Rf+jPuj/ov9GALo/RgAAQAA/owIug0XAB8AAAERIREhESERIREhESERIREhESERIREhESERIREhESERAuj+jP6MAuj+jP6MAXQBdALpAXQBdf0XAXQBdf6L/oz+jAF0AXQBdALpAXQC6QF0AXX+i/6M/oz9F/6M/Rf+jP6MAAUAAAAAC6INFwADAA8AEwAvADsAAAERIREBESERIREhESERIREBESERAREhESERIREhESERIREhESERIREhESERIREhEQERIREhESERIREhEQi6/ov+jP6MAXQEXQF0/oz6L/6L/RgBdAF0AXUBdAF0AXUC6P6M/oz+i/6M/oz+i/6M/owBdARdAXT+jAF0AXT+jP6MAXQBdAF1/ov+jP6MCi4BdP6M90YBdAF1AXQBdAF1AXQBdP6M/oz+i/6M/oz+i/6MB0YBdAF0AXX+i/6M/owAAgAAAAAIug0XAAMAGQAAAREhEQERIREhESERIREhESERIREhESERIREEXf6L/oz+jAF0/owBdALpAXT+jARd/osBdQF0Aun9F/6MAXQEXQLpAugBdf6L/Rj9F/6M/Rf+jAABAAD9GARdDRcACwAAAREhESERIREhESERAXT+jAF0Aun+iwF1/RgBdA0WAXX+i/Lq/owAAQAA/RgEXQ0XAAsAABERIREhESERIREhEQF0/owC6AF1/ov9GAF0DRYBdf6L8ur+jAABAXQEXQXRBdEAAwAAAREhEQF0BF0EXQF0/owAAgAAAAAIug0XAAMADwAAAREhEQERIREhESERIREhEQXR/Rf+jP6MAXQF0QF1/osBdAou9dL+jAF0Ci4Bdf6L9dL+jAABAAAAAAXRDRcABwAAIREhESERIREC6P0YAugC6QouAXQBdfLpAAEAAAAACLoNFwAdAAAxESERIREhESERIREhESERIREhESERIREhESERIREBdAF0AXUBdP0X/RgBdAXRAXX+i/6M/oz+iwXSAugBdQF0AXQEXf6MAXQBdf6L+6P+jP6M/ov+jP6MAAEAAAAACLoNFwAbAAAhESERIREhESERIREhESERIREhESERIREhESERAXT+jALoAun9FwLp/Rf9GAF0BdEBdf6LAXX+iwF0AXT+jARdAXQEXf6MAXQBdf6L+6P+jPuj/owAAgAAAAAIug0XAAMAEwAAAREhEQERIREhESERIREhESERIREEXf6LAXX7owF0AXQBdQLoAXX+iwRdAXT+jPujAugC6QLpAugBdfdG/ov9GAABAAAAAAi6DRcAFQAAIREhESERIREhESERIREhESERIREhEQF0/owC6ALp/Rf9GAi6+i4EXQF1/osBdAF0/owF0f6MB0b+i/0Y/ov6L/6MAAIAAAAACLoNFwADABcAAAERIREBESERIREhESERIREhESERIREhEQXR/Rf+jP6MAXQF0QF1/Rf9FwRdAXX+iwF0BF37o/6MAXQKLgF1/ov+jAF0+6P+jPuj/owAAQAAAAAIug0XABEAACERIREhESERIREhESERIREhEQF0AXQBdQF0+i8Iuv6L/oz+jARdAugC6QF0AXX9F/0X/Rj7owADAAAAAAi6DRcAAwAHABsAAAERIREBESERAREhESERIREhESERIREhESERIREF0f0XAun9F/6M/owBdP6MAXQF0QF1/osBdf6LAXQEXfujBdEEXfuj+LsBdARdAXQEXQF1/ov7o/6M+6P+jAACAAAAAAi6DRcAAwAXAAABESERAREhESERIREhESERIREhESERIREF0f0X/oz+jALoAun7o/6MAXQF0QF1/osHRQRd+6P4uwF0AXT+jARdAXQEXQF1/ov10v6MAAIAAAAAAugIugADAAcAADERIREBESERAuj9GALoAXT+jAdFAXX+iwACAAD+jARdCLoABwALAAARESERIREhEQERIREBdALp/ov+jALp/owBdAF0/oz+jAi5AXX+iwACAAD+jBAADRcAAwAtAAABESERAREhESERIREhESERIREhESERIREhESERIREhESERIREhESERIREhESERCLr+i/0Y/Rf+jAF0AukHRQLpAXX10f6MAXQF0QF1/ov+jPuj/oz+iwF1AXQHRgRdAuj9GPovAXQC6AXSAugBdf6L/Rj6LgF1AugBdfujBF0BdAF0/oz+jPou/oz+jP6MAAIAAAAAC6INFwADABcAAAERIREBESERIREhESERIREhESERIREhEQdF/Rj7owF0AXQBdQLoAXUBdAF0/Rj6LgRdAuj9GPujAugEXQLpAun9F/0X+6P9GALo/RgAAwAAAAAIug0XAAMABwATAAABESERAREhEQERIREhESERIREhEQXR/RcC6f0X/RgHRQF1/osBdf6LAXQEXfujBdEEXfuj+LsNF/6L+6P+jPuj/owAAQAAAAAKLg0XABMAACERIREhESERIREhESERIREhESERAXT+jAF0B0YBdP0X+6MEXQLp/owBdAouAXX+i/6MAXT10gF0/oz+jAACAAAAAAouDRcABwATAAABESERIREhEQERIREhESERIREhEQXRAXT+jP0X/RgHRQF1AXT+jP6LAXQBdAdGAXT10v6MDRf+i/6M+Lr+jP6MAAEAAAAACLoNFwALAAAxESERIREhESERIREIuvouBF37owXSDRf+i/uj/oz7o/6MAAEAAAAACLoNFwAJAAAxESERIREhESERCLr6LgRd+6MNF/6L+6P+jPovAAEAAAAACi4NFwAVAAAhESERIREhESERIREhESERIREhESERAXT+jAF0B0YBdP0X+6MC6QF0/RgF0QF0Ci4Bdf6L/owBdPXSAXQC6QF0+LsAAQAAAAAKLg0XAAsAADERIREhESERIREhEQLoBF0C6f0X+6MNF/ouBdLy6QXR+i8AAQAAAAAC6A0XAAMAADERIREC6A0X8ukAAQAAAAAHRQ0XAAsAACERIREhESERIREhEQF0/owC6AF1Auj+jAF0Aun9Fwuj9F3+jAABAAAAAAouDRcAHwAAMREhESERIREhESERIREhESERIREhESERIREhESERIREC6AF1AXQC6f6L/oz+jAF0AXQBdQF0/Rf+jP6M/osNF/0XAXQBdf6L/oz+jP0X/oz+i/6M/owBdAF0AXX7owABAAAAAAi6DRcABQAAMREhESERAugF0g0X9F3+jAABAAAAAAuiDRcAEwAAMREhESERIREhESERIREhESERIREC6AF1AugBdQLo/Rj+i/0Y/osNF/0X/RcC6QLp8ukEXf0XAun7owABAAAAAAouDRcAEwAAMREhESERIREhESERIREhESERIREC6AF1AXQBdALp/Rf+jP6M/osNF/6L/Rj9FwdG8ukBdALpAXT6LwACAAAAAAouDRcAAwAPAAABESERAREhESERIREhESERB0X7o/6M/owBdAdGAXT+jAF0Ci710v6MAXQKLgF1/ov10v6MAAIAAAAACi4NFwADAA0AAAERIREBESERIREhESERB0X7o/0YCLoBdP6M+i4HRQRd+6P4uw0X/ov7o/6M+i8AAgAA/owKLg0XAAcAFwAAAREhESERIREBESERIREhESERIREhESERBdH+jALo+6MEXfov/owBdAdGAXT+jAF0AXQBdAF1B0X10v0YAXQBdAouAXX+i/XS/oz+jAACAAAAAAouDRcAAwARAAABESERAREhESERIREhESERIREHRfuj/RgIugF0/owBdP0X+6MHRQRd+6P4uw0X/ov7o/6M+i8F0fovAAEAAAAACLoNFwAbAAAhESERIREhESERIREhESERIREhESERIREhESERAXT+jALoAun7o/6MAXQF0QF1/Rf9FwRdAXX+iwF0AXT+jARdAXQEXQF1/ov+jAF0+6P+jPuj/owAAQAAAAAIug0XAAcAACERIREhESERAuj9GAi6/RcLogF1/ov0XgABAAAAAAouDRcACwAAIREhESERIREhESERAXT+jALoBF0C6f6MAXQLo/RdC6P0Xf6MAAEAAAAAC6INFwAXAAAhESERIREhESERIREhESERIREhESERIREEXf6L/oz+jALoAXUC6AF1Auj+jP6M/osC6ALpBF0C6f0X+6MEXQLp/Rf7o/0X/RgAAQAAAAARdA0XAB8AACERIREhESERIREhESERIREhESERIREhESERIREhESERBF3+i/6M/owC6AF1AugC6QLpAXQC6f6M/ov+jP0X/RcC6ALpBF0C6f0X+6MEXfujBF0C6f0X+6P9F/0YAuj9GAABAAAAAAuiDRcAKwAAMREhESERIREhESERIREhESERIREhESERIREhESERIREhESERIREhESERIREBdAF0AXX+i/6M/owC6AF1AugBdQLo/oz+jP6LAXUBdAF0/Rj+i/0Y/osC6AF1AXQBdAF1AXQC6f0X/owBdALp/Rf+jP6L/oz+jP6L/RgC6AF1/ov9GAABAAAAAAuiDRcAFwAAIREhESERIREhESERIREhESERIREhESERBF3+i/6M/owC6AF1AugBdQLo/oz+jP6LB0UBdQF0Aun9F/6MAXQC6f0X/oz+i/i7AAEAAAAAC6INFwAfAAAxESERIREhESERIREhESERIREhESERIREhESERIREhEQF0AXQBdQF0AXQBdfdGC6L+jP6M/ov+jP6M/osIugLoAXUBdAF0AXUBdAF0AXX9F/6M/ov+jP6M/ov+jP6MAAEAAP0YBF0NFwAHAAARESERIREhEQRd/osBdf0YD//+i/Lq/owAAQAA/RgEXQ0XAAcAABERIREhESERAXT+jARd/RgBdA0WAXXwAQABAAAKLgi6DosADwAAEREhESERIREhESERIREhEQF0AXQC6QF0AXX9F/0XCi4BdAF1AXT+jP6L/owBdP6MAAEAAAouBF0NFwAHAAABESERIREhEQF0/owC6AF1Ci4BdAF1/ov+jAACAAAAAAi6CLoAAwARAAABESERAREhESERIREhESERIREF0f0X/oz+jAF0BF37owXRAXUBdALp/Rf+jAF0AukBdAF0AXX+i/i7AAIAAAAACLoNFwADAA0AAAERIREBESERIREhESERBdH9F/0YAugEXQF1/osBdAXR+i/+jA0X+6P+i/ov/owAAQAAAAAIugi6ABMAACERIREhESERIREhESERIREhESERAXT+jAF0BdEBdf0X/RcC6QLp/osBdAXRAXX+i/6MAXT6LwF0/oz+jAACAAAAAAi6DRcAAwANAAABESERAREhESERIREhEQXR/Rf+jP6MAXQEXQLpAXQF0fov/owBdAXRAXUEXfLpAAIAAAAACLoIugADABUAAAERIREBESERIREhESERIREhESERIREF0f0X/oz+jAF0BdEBdfouAukC6f6LBdEBdP6M+i8BdAXRAXX+i/0Y/RcBdP6M/owAAQAAAAAEXQ0XAAsAADERIREhESERIREhEQF0Aun+iwF1/osLogF1/ov9GP6L+LsAAgAA/RgIugi6AAMAEQAAAREhEQERIREhESERIREhESERBdH9F/0YBdH7o/6MAXQHRv6LAXQF0fov+6QBdAF0AXQF0QF19dL+jAABAAAAAAi6DRcADQAAMREhESERIREhESERIREC6ARdAXX9F/6M/osNF/uj/ov4uwdF/oz6LwACAAAAAALoDRcAAwAHAAAxESERAREhEQLo/RgC6Ai690YLogF1/osAAgAA/RgC6A0XAAMABwAAEREhEQERIREC6P0YAuj9GAui9F4OigF1/osAAQAAAAAIug0XABcAADERIREhESERIREhESERIREhESERIREhEQLoAXUC6P6M/owBdAF0AXX9F/6M/osNF/ouAXX+i/6M/oz+i/6M/owBdAF0/RgAAQAAAAAC6A0XAAMAADERIREC6A0X8ukAAQAAAAALogi6AA0AADERIREhESERIREhESERCi4BdP0Y/ov9GP6LCLr+i/i7B0X4uwdF+LsAAQAAAAAIugi6AAsAADERIREhESERIREhEQdFAXX9F/6M/osIuv6L+LsHRf6M+i8AAgAAAAAIugi6AAMADwAAAREhEQERIREhESERIREhEQXR/Rf+jP6MAXQF0QF1/osBdAXR+i/+jAF0BdEBdf6L+i/+jAACAAD9GAi6CLoAAwANAAABESERAREhESERIREhEQXR/Rf9GAdFAXX+i/ujAXQF0fov+6QLov6L+i/+jP0YAAIAAP0YCLoIugADAA0AAAERIREBESERIREhESERBdH9FwLp+6P+jAF0B0YBdAXR+i/7pALoAXQF0QF19F4AAQAAAAAEXQi6AAUAADERIREhEQRd/osIuv6L+LsAAQAAAAAHRQi6AB8AACERIREhESERIREhESERIREhESERIREhESERIREhESERAXT+jALoAXX+i/6M/owBdARdAXT9GP6LAXUBdAF0/owBdAF0/owBdAF1AXQBdAF1/ov+jAF0/oz+jP6L/oz+jAABAAAAAARdC6IACwAAIREhESERIREhESERAXT+jALoAXX+iwF1AXQKLv0Y/ov6L/6MAAEAAAAACLoIugALAAAhESERIREhESERIREBdP6MAugBdQF0AukBdAdG+LoBdAXS90YAAQAAAAAIugi6AA8AACERIREhESERIREhESERIREC6P6M/owC6ALpAun+i/6MAugC6QLp/RcC6f0X/Rf9GAABAAAAAAuiCLoAEwAAIREhESERIREhESERIREhESERIREBdP6MAugBdQLoAXUC6P6M/Rf9GALoBdL9FwLp/RcC6fou/RgC6P0YAAEAAAAAB0UIugATAAAxESERIREhESERIREhESERIREhEQF0/owC6AF1Auj+jAF0/Rj+iwLoAukC6f0XAun9F/0X/RgC6P0YAAH+jP0YB0UIugARAAABESERIREhESERIREhESERIRH+jALo/owC6AF1Auj+jP6M/ov9GAF0BFwF0vouBdL6Lv6M/Rj+jAABAAAAAAdFCLoAEwAAMREhESERIREhESERIREhESERIREBdAF0AXX7owdF/oz+jP6LBF0C6AF1AXQBdAF1/Rf+jP6L/oz+jAABAAD+jAXRDosAEwAAAREhESERIREhESERIREhESERIREC6P6M/owBdAF0Aun+jP6LAXUBdP6MAXQF0QF0BdIBdP6M+i7+jPov/owAAQAA/owF0Q6LABMAABERIREhESERIREhESERIREhESERAXQBdP6M/owC6AF1AXT+jP6L/owBdAXRAXQF0gF0/oz6Lv6M+i/+jAABAAAIugouC6IADwAAEREhESERIREhESERIREhEQF0BF0BdALp/oz7o/6LCLoBdAF0/owBdP6M/owBdP6MAAIBdAi6CLoNFwADAAcAAAERIREhESERBdEC6fi6AukIugRd+6MEXfujAAEBdAi6BF0NFwADAAABESERAXQC6Qi6BF37owADAXQHRgdGC6MAAwAHAAsAAAERIREBESERAREhEQF0BdL7owLo+6MF0gdGAXT+jAF0AXX+iwF1AXT+jAADAXQBdAovCLoAAwAHAAsAAAERIREBESERAREhEQRdAun6Lgi7+i4C6QF0Aun9FwLpAXT+jAF0Aun9FwACAXT+jAXRAXQAAwAHAAABESERAREhEQF0Aun+jALo/owBdP6MAXQBdP6MAAEBdAAABF0BdAADAAAhESERAXQC6QF0/owABAF0AAAIug0XAAMABwALAA8AACERIREBESERAREhEQERIREBdALp/owC6P6MAun+iwLpAun9FwLpAuj9GALoAun9FwLpBF37owAHAXQAAAi6Ci8AAwAHAAsADwATABcAGwAAIREhEQERIREBESERAREhEQERIREBESERAREhEQXRAun7owLp+6MC6PujAun+jALo/owC6f6LAukBdP6MAXQBdf6LAXUBdP6MAXQBdP6MAXQBdf6LAXUBdP6MAXQBdf6LAAIBdALpCi8HRgADAAcAAAERIREBESERAXQIu/dFCLsC6QF0/owC6AF1/osABwF0AAAIugovAAMABwALAA8AEwAXABsAACERIREBESERAREhEQERIREBESERAREhEQERIREBdALp/owC6P6MAun+iwLp+6MC6fujAuj7owLpAXT+jAF0AXX+iwF1AXT+jAF0AXT+jAF0AXX+iwF1AXT+jAF0AXX+iwAGAXQAAAovDRcAAwAHAAsADwATABcAACERIREBESERAREhEQERIREBESERAREhEQRdAun9FwLp/osC6f6MAun3RQLp/owF0QF0/owC6QLo/RgC6AF1/osBdQRd+6MC6QF0/owBdAF0/owABAF0AAAIug0XAAMABwALAA8AACERIREBESERAREhEQERIREF0QLp+6MC6fujAuj7owLpAun9FwLpAuj9GALoAun9FwLpBF37owABAAD9Fwov/owAAwAAEREhEQov/RcBdf6LAAEBdP6MBF0NFwADAAABESERAXQC6f6MDovxdQAAACABhgABAAAAAAAAABIAAAABAAAAAAABABIAEgABAAAAAAACAAcAJAABAAAAAAADAB0AKwABAAAAAAAEABoASAABAAAAAAAFAAsAYgABAAAAAAAGABIAbQABAAAAAAAHADwAfwABAAAAAAAIABYAuwABAAAAAAAJAAMA0QABAAAAAAAKAC8A1AABAAAAAAAMAEQBAwABAAAAAAANACgBRwABAAAAAAAOAC4BbwABAAAAAAATACkBnQABAAAAAAEAAAwBxgADAAEECQAAACQB0gADAAEECQABACQB9gADAAEECQACAA4CGgADAAEECQADADoCKAADAAEECQAEADQCYgADAAEECQAFABYClgADAAEECQAGACQCrAADAAEECQAHAHgC0AADAAEECQAIACwDSAADAAEECQAJAAYDdAADAAEECQAKAF4DegADAAEECQAMAIgD2AADAAEECQANAFAEYAADAAEECQAOAFwEsAADAAEECQATAFIFDAADAAEECQEAABgFXkNvcHlyaWdodCBsb3UgMjAxN01TIFNhbnMgU2VyaWYgQm9sZFJlZ3VsYXJGb250U3RydWN0IE1TIFNhbnMgU2VyaWYgQm9sZE1TIFNhbnMgU2VyaWYgQm9sZCBSZWd1bGFyVmVyc2lvbiAxLjBNUy1TYW5zLVNlcmlmLUJvbGRGb250U3RydWN0IGlzIGEgdHJhZGVtYXJrIG9mIEZTSSBGb250U2hvcCBJbnRlcm5hdGlvbmFsIEdtYkhodHRwOi8vZm9udHN0cnVjdC5jb20vbG910k1TIFNhbnMgU2VyaWYgQm9sZNMgd2FzIGJ1aWx0IHdpdGggRm9udFN0cnVjdApodHRwOi8vZm9udHN0cnVjdC5jb20vZm9udHN0cnVjdGlvbnMvc2hvdy8xMzg0ODYyL21zLXNhbnMtc2VyaWYtYm9sZENyZWF0aXZlIENvbW1vbnMgQXR0cmlidXRpb24gU2hhcmUgQWxpa2VodHRwOi8vY3JlYXRpdmVjb21tb25zLm9yZy9saWNlbnNlcy9ieS1zYS8zLjAvRml2ZSBiaWcgcXVhY2tpbmcgemVwaHlycyBqb2x0IG15IHdheCBiZWRBd29BY1ZGaVhBPT0AQwBvAHAAeQByAGkAZwBoAHQAIABsAG8AdQAgADIAMAAxADcATQBTACAAUwBhAG4AcwAgAFMAZQByAGkAZgAgAEIAbwBsAGQAUgBlAGcAdQBsAGEAcgBGAG8AbgB0AFMAdAByAHUAYwB0ACAATQBTACAAUwBhAG4AcwAgAFMAZQByAGkAZgAgAEIAbwBsAGQATQBTACAAUwBhAG4AcwAgAFMAZQByAGkAZgAgAEIAbwBsAGQAIABSAGUAZwB1AGwAYQByAFYAZQByAHMAaQBvAG4AIAAxAC4AMABNAFMALQBTAGEAbgBzAC0AUwBlAHIAaQBmAC0AQgBvAGwAZABGAG8AbgB0AFMAdAByAHUAYwB0ACAAaQBzACAAYQAgAHQAcgBhAGQAZQBtAGEAcgBrACAAbwBmACAARgBTAEkAIABGAG8AbgB0AFMAaABvAHAAIABJAG4AdABlAHIAbgBhAHQAaQBvAG4AYQBsACAARwBtAGIASABoAHQAdABwADoALwAvAGYAbwBuAHQAcwB0AHIAdQBjAHQALgBjAG8AbQAvAGwAbwB1IBwATQBTACAAUwBhAG4AcwAgAFMAZQByAGkAZgAgAEIAbwBsAGQgHQAgAHcAYQBzACAAYgB1AGkAbAB0ACAAdwBpAHQAaAAgAEYAbwBuAHQAUwB0AHIAdQBjAHQACgBoAHQAdABwADoALwAvAGYAbwBuAHQAcwB0AHIAdQBjAHQALgBjAG8AbQAvAGYAbwBuAHQAcwB0AHIAdQBjAHQAaQBvAG4AcwAvAHMAaABvAHcALwAxADMAOAA0ADgANgAyAC8AbQBzAC0AcwBhAG4AcwAtAHMAZQByAGkAZgAtAGIAbwBsAGQAQwByAGUAYQB0AGkAdgBlACAAQwBvAG0AbQBvAG4AcwAgAEEAdAB0AHIAaQBiAHUAdABpAG8AbgAgAFMAaABhAHIAZQAgAEEAbABpAGsAZQBoAHQAdABwADoALwAvAGMAcgBlAGEAdABpAHYAZQBjAG8AbQBtAG8AbgBzAC4AbwByAGcALwBsAGkAYwBlAG4AcwBlAHMALwBiAHkALQBzAGEALwAzAC4AMAAvAEYAaQB2AGUAIABiAGkAZwAgAHEAdQBhAGMAawBpAG4AZwAgAHoAZQBwAGgAeQByAHMAIABqAG8AbAB0ACAAbQB5ACAAdwBhAHgAIABiAGUAZABBAHcAbwBBAGMAVgBGAGkAWABBAD0APQADAAAAAAAAAZkAzAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+        local function Decode(Text)
+            local Values = {}
+            for Index, Byte in { string.byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 1, -1) } do
+                Values[Byte] = Index - 1
+            end
+            local Parts = {}
+            for Index = 1, #Text, 4 do
+                local A, B, C, D = string.byte(Text, Index, Index + 3)
+                local Value = Values[A] * 262144 + Values[B] * 4096 + (Values[C] or 0) * 64 + (Values[D] or 0)
+                local Part = string.char(Value // 65536, Value // 256 % 256, Value % 256)
+                table.insert(Parts, Values[D] and Part or Part:sub(1, Values[C] and 2 or 1))
+            end
+            return table.concat(Parts)
+        end
+
         do
             local Sources = {
                 [Folders.MenuFonts] = {
                     Url = "https://raw.githubusercontent.com/dacces/HolyFonts/main/",
-                    Files = { "MSSansSerifBitmap", "MSSansSerifBitmapBold", "JetBrainsMono-Regular" }
+                    Files = { "MSSansSerifBitmap", "JetBrainsMono-Regular" }
                 },
                 [Folders.EspFonts] = {
                     Url = "https://raw.githubusercontent.com/Collinbarr/lukewarm-soup-tribunal/main/assets/",
@@ -575,7 +849,7 @@ do
             }
 
             --They used to be one folder up
-            for _, File in { "MSSansSerifBitmap.ttf", "MSSansSerifBitmapBold.ttf", "JetBrainsMono-Regular.ttf", "MSSansSerifBitmap.font", "JetBrainsMono.font" } do
+            for _, File in { "MSSansSerifBitmap.ttf", "JetBrainsMono-Regular.ttf", "MSSansSerifBitmap.font", "JetBrainsMono.font" } do
                 local Old, New = Folders.Fonts .. "/" .. File, Folders.MenuFonts .. "/" .. File
                 pcall(function()
                     if isfile(Old) then
@@ -586,6 +860,19 @@ do
                     end
                 end)
             end
+
+            pcall(function()
+                local File = Folders.MenuFonts .. "/MSSansSerifBitmapBoldFull.ttf"
+                local Data = Decode(BoldFont)
+                if not isfile(File) or readfile(File) ~= Data then
+                    writefile(File, Data)
+                end
+                for _, Folder in { Folders.Fonts, Folders.MenuFonts } do
+                    if isfile(Folder .. "/MSSansSerifBitmapBold.ttf") then
+                        delfile(Folder .. "/MSSansSerifBitmapBold.ttf")
+                    end
+                end
+            end)
 
             local Downloads = {}
             for Path, Source in Sources do
@@ -619,7 +906,7 @@ do
             local FontPath = Folders.MenuFonts
 
             local RegularPath = FontPath .. "/MSSansSerifBitmap.ttf"
-            local BoldPath = FontPath .. "/MSSansSerifBitmapBold.ttf"
+            local BoldPath = FontPath .. "/MSSansSerifBitmapBoldFull.ttf"
             local MonoPath = FontPath .. "/JetBrainsMono-Regular.ttf"
 
 
@@ -1775,7 +2062,7 @@ do
                 end)
 
 
-                Themes.Roots[#Themes.Roots + 1] = ScreenGui
+                Themes:AddRoot(ScreenGui)
                 Window.ScreenGui = ScreenGui
                 Window.Frame = MainMenu
                 Window.MainMenu = MainMenu
@@ -3056,15 +3343,25 @@ do
                 Clip.BackgroundTransparency = 1
                 Clip.BorderSizePixel = 0
                 Clip.Size = UDim2.new(1, 0, 0, 0)
-                Clip.ClipsDescendants = true
                 Clip.Visible = false
                 Clip.LayoutOrder = #Owner.Elements:GetChildren()
                 Clip.Parent = Owner.Elements
+
+                -- Outlines and the bottom of letters stick out of their row, so it cuts a bit further out than the group
+                local Mask = Instance.new("Frame")
+                Mask.Name = "Mask"
+                Mask.BackgroundTransparency = 1
+                Mask.BorderSizePixel = 0
+                Mask.ClipsDescendants = true
+                Mask.Position = UDim2.fromOffset(0, -1)
+                Mask.Size = UDim2.new(1, 0, 1, 3)
+                Mask.Parent = Clip
 
                 local Content = Instance.new("Frame")
                 Content.Name = "Content"
                 Content.BackgroundTransparency = 1
                 Content.BorderSizePixel = 0
+                Content.Position = UDim2.fromOffset(0, 1)
                 Content.Size = UDim2.new(1, 0, 0, 0)
                 Library:Park(Owner.Window, Content)
 
@@ -3201,7 +3498,7 @@ do
                     end
 
                     if Value then
-                        Content.Parent = Clip
+                        Content.Parent = Mask
                         Clip.Visible = true
                         Expand:Refresh()
                         if Instant then
