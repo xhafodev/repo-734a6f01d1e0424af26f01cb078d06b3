@@ -5440,9 +5440,12 @@ do
             function Panels.Main:Editor(Owner, Settings)
                 Settings = Settings or {}
                 local Theme = Themes.Default
-                local CodeTextSize = 14
+                -- Plain uses the same font as the rest of the UI instead of the code font
+                local Plain = Settings.Plain == true
+                local CodeTextSize = Plain and 11 or 14
                 local MonoEnum = Enum.Font.RobotoMono
-                local MonoFace = Assets.Fonts.Mono or Font.fromEnum(MonoEnum)
+                local CodeFace = Plain and Assets.Fonts.Regular or Assets.Fonts.Mono or Font.fromEnum(MonoEnum)
+                local MeasureWidth = MeasureText
 
                 local Palette = {
                     Comment = "#6E6A7E",
@@ -5899,7 +5902,7 @@ do
                 local Highlight = Instance.new("TextLabel")
                 Highlight.Name = "Highlight"
                 Highlight.RichText = true
-                Highlight.FontFace = MonoFace
+                Highlight.FontFace = CodeFace
                 Highlight.TextColor3 = Theme.Text.Normal
                 Highlight.Text = ""
                 Highlight.TextSize = CodeTextSize
@@ -5925,7 +5928,7 @@ do
 
                 local Input = Instance.new("TextBox")
                 Input.Name = "Input"
-                Input.FontFace = MonoFace
+                Input.FontFace = CodeFace
                 Input.TextColor3 = Theme.Text.Normal
                 Input.TextTransparency = 1
                 Input.PlaceholderColor3 = Theme.Text.Textbox
@@ -5949,7 +5952,7 @@ do
                     local Success, Bounds = pcall(function()
                         return TextService:GetTextBoundsAsync({
                             Text = Text,
-                            Font = MonoFace,
+                            Font = CodeFace,
                             Size = CodeTextSize,
                             Width = 100000,
                             Height = 100000
@@ -5974,6 +5977,20 @@ do
                 end
                 if LineHeight <= 0 then
                     LineHeight = CodeTextSize + 2
+                end
+                if Plain then
+                    local Params = Instance.new("GetTextBoundsParams")
+                    Params.Font = CodeFace
+                    Params.Size = CodeTextSize
+                    Params.Width = 100000
+                    Params.Text = string.rep("M\n", 9) .. "M"
+                    local Success, Bounds = pcall(TextService.GetTextBoundsAsync, TextService, Params)
+                    Params:Destroy()
+                    LineHeight = Success and Bounds.Y / 10 or CodeTextSize
+                end
+
+                local function TextWidth(Text)
+                    return Plain and MeasureWidth(Text, CodeFace, CodeTextSize) or #Text * CharWidth
                 end
 
                 local Editor = {
@@ -6003,15 +6020,12 @@ do
                 local SmoothX, SmoothY
 
                 local function GetTextMetrics(Text)
-                    local Lines, MaxLength = 0, 0
+                    local Lines, MaxWidth = 0, 0
                     for Line in (Text .. "\n"):gmatch("(.-)\n") do
                         Lines = Lines + 1
-                        local LineLength = #Line
-                        if LineLength > MaxLength then
-                            MaxLength = LineLength
-                        end
+                        MaxWidth = math.max(MaxWidth, TextWidth(Line))
                     end
-                    return Lines, MaxLength
+                    return Lines, MaxWidth
                 end
 
                 local function UpdateSize()
@@ -6020,8 +6034,8 @@ do
                     end
                     local Viewport = Scroll.AbsoluteSize
                     local Text = Editor.Value or ""
-                    local LineCount, MaxLength = GetTextMetrics(Text)
-                    local ContentWidth = math.max(MaxLength * CharWidth + 22, Viewport.X + 2, 60)
+                    local LineCount, MaxWidth = GetTextMetrics(Text)
+                    local ContentWidth = math.max(MaxWidth + 22, Viewport.X + 2, 60)
                     local ContentHeight = math.max(LineCount * LineHeight + 16, Viewport.Y + 2, 30)
                     local InnerWidth = math.max(ContentWidth - 12, 30)
                     local InnerHeight = math.max(ContentHeight - 10, 20)
@@ -6087,7 +6101,8 @@ do
                             if EndOffset > LineEnd and LineIndex < #Lines then
                                 Extend = 1
                             end
-                            local Width = (To - From + Extend) * CharWidth
+                            local Left = TextWidth(Line:sub(1, From - LineStart))
+                            local Width = TextWidth(Line:sub(1, To - LineStart)) - Left + Extend * TextWidth(" ")
                             if Width > 0 then
                                 FrameCount = FrameCount + 1
                                 local Rect = SelectionFrames[FrameCount]
@@ -6101,7 +6116,7 @@ do
                                     Rect.Parent = SelectionLayer
                                     SelectionFrames[FrameCount] = Rect
                                 end
-                                Rect.Position = UDim2.fromOffset((From - LineStart) * CharWidth, (LineIndex - 1) * LineHeight)
+                                Rect.Position = UDim2.fromOffset(Left, (LineIndex - 1) * LineHeight)
                                 Rect.Size = UDim2.fromOffset(Width, LineHeight)
                                 Rect.Visible = true
                             end
@@ -6263,7 +6278,7 @@ do
                     end
 
                     local Line, Column = GetLineColumn(Text, CursorPos - 1)
-                    local CaretX = 6 + Column * CharWidth
+                    local CaretX = 6 + TextWidth(Text:sub(CursorPos - Column, CursorPos - 1))
                     local CaretY = 5 + (Line - 1) * LineHeight
                     local Glide = 1 - math.exp(-Delta * 30)
                     SmoothX = SmoothX and SmoothX + (CaretX - SmoothX) * Glide or CaretX
