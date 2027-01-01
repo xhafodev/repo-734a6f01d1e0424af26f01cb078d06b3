@@ -493,6 +493,8 @@ do
 
         local Folders = {
             Fonts = Root .. "/Fonts",
+            MenuFonts = Root .. "/Fonts/menu",
+            EspFonts = Root .. "/Fonts/esp",
             Themes = Root .. "/themes",
             LastTheme = Root .. "/theme.txt",
             Game = GameRoot,
@@ -500,7 +502,7 @@ do
             Extensions = GameRoot .. "/Extensions"
         }
 
-        for _, Path in ipairs({ Folders.Fonts, Folders.Themes, Root .. "/games", GameRoot, Folders.Configs, Folders.Extensions }) do
+        for _, Path in ipairs({ Folders.Fonts, Folders.MenuFonts, Folders.EspFonts, Folders.Themes, Root .. "/games", GameRoot, Folders.Configs, Folders.Extensions }) do
             if not isfolder(Path) then
                 makefolder(Path)
                 --Themes saved before the folder had this name come along
@@ -524,7 +526,20 @@ do
         do
             local Fonts = {}
 
-            local FontPath = Folders.Fonts
+            local FontPath = Folders.MenuFonts
+
+            --They used to be one folder up
+            for _, File in { "MSSansSerifBitmap.ttf", "MSSansSerifBitmapBold.ttf", "JetBrainsMono-Regular.ttf", "MSSansSerifBitmap.font", "JetBrainsMono.font" } do
+                local Old, New = Folders.Fonts .. "/" .. File, FontPath .. "/" .. File
+                pcall(function()
+                    if isfile(Old) then
+                        if not isfile(New) then
+                            writefile(New, readfile(Old))
+                        end
+                        delfile(Old)
+                    end
+                end)
+            end
 
             local RegularPath = FontPath .. "/MSSansSerifBitmap.ttf"
             local BoldPath = FontPath .. "/MSSansSerifBitmapBold.ttf"
@@ -4483,7 +4498,7 @@ do
                         return
                     end
                     for _, Expand in Expansions do
-                        local Open = false
+                        local Open = Expand.Test ~= nil and not Multiple and Expand.Test(Items[SelectedIndex]) == true
                         for Index in Expand.Options do
                             if Multiple and Selected[Index] or not Multiple and Index == SelectedIndex then
                                 Open = true
@@ -4498,23 +4513,27 @@ do
                     RefreshHolder()
                 end
 
-                -- Child controls that only show while Option is picked. A list of options shows them for any of those
+                -- Child controls that only show while Option is picked. A list of options shows them for any of those,
+                -- and a function gets what's picked and returns if they show
                 function Dropdown:Expand(Option)
+                    local Test = type(Option) == "function" and Option or nil
                     local Picked = {}
                     local First
-                    for _, Value in type(Option) == "table" and Option or { Option } do
+                    for _, Value in Test and {} or type(Option) == "table" and Option or { Option } do
                         local Index = FindOption(Value)
                         if Index then
                             Picked[Index] = true
                             First = math.min(First or Index, Index)
                         end
                     end
-                    if not First then
+                    if Test then
+                        First = math.huge
+                    elseif not First then
                         error("Dropdown:Expand needs an option from the dropdown, got " .. tostring(Option), 2)
                     end
 
                     for _, Expand in Expansions do
-                        local Same = true
+                        local Same = not Test and not Expand.Test
                         for Index in Items do
                             if Expand.Options[Index] ~= Picked[Index] then
                                 Same = false
@@ -4544,6 +4563,11 @@ do
 
                     local Expand = Panels.Main:Expand({ Window = Owner.Window, Elements = ExpandHolder }, Dropdown, 4)
                     Expand.Options = Picked
+                    Expand.Test = Test
+                    Expand.Values = {}
+                    for Index in Picked do
+                        table.insert(Expand.Values, Items[Index])
+                    end
                     Expand.First = First
                     Expand.Order = #Expansions
                     table.insert(Expansions, Expand)
@@ -4693,6 +4717,16 @@ do
                     end
                     ContentHeight = 6 + #Items * 13 + math.max(#Items - 1, 0) * 3 + 7
                     PanelHeight = math.min(ContentHeight + 2, 118)
+
+                    for _, Expand in Expansions do
+                        table.clear(Expand.Options)
+                        for _, Value in Expand.Values do
+                            local Index = table.find(Items, Value)
+                            if Index then
+                                Expand.Options[Index] = true
+                            end
+                        end
+                    end
 
                     SelectedIndex = not Multiple and table.find(Items, Previous) or 1
                     Dropdown.SelectedIndex = SelectedIndex
