@@ -215,6 +215,7 @@ do
         Themes.Ignored = {}
         Themes.IgnoredTrees = setmetatable({}, { __mode = "k" })
         Themes.Pickers = {}
+        Themes.Rainbows = {}
         Themes.Listeners = {}
         Themes.Current = "default"
 
@@ -409,7 +410,7 @@ do
         end
 
         -- Finds the theme color a slot shows. Colors from a moment ago count too, an animation can still end on one
-        local function CheckSlot(Slot)
+        local function CheckSlot(Slot, IsNew)
             local Property, Candidates = Slot.Property, Slot.Candidates
             if not Candidates then
                 if Slot.Key then
@@ -441,12 +442,12 @@ do
                     return
                 end
             end
-            if Settled or not Key then
+            if Settled or not Key and not IsNew then
                 return
             end
 
             local Packed = Pack(Color)
-            if not History[Key][Packed] then
+            if not Key or not History[Key][Packed] then
                 Key = nil
                 for _, Candidate in Candidates do
                     if History[Candidate][Packed] then
@@ -476,15 +477,18 @@ do
                     end
                     List[Index] = { Object = Object, Property = Kind[1], Candidates = Kind[2] }
                 end
+                List.Found = os.clock()
                 Slots[Object] = List
             end
+            -- It can be in an animation the first time, so it stays new for a bit
+            local IsNew = os.clock() - List.Found < 2
             List.Stamp = Stamp
             for _, Slot in ipairs(List) do
                 Slot.Area = Area
             end
             if not Themes.Ignored[Object] and not Skipped[Object] then
                 for _, Slot in ipairs(List) do
-                    CheckSlot(Slot)
+                    CheckSlot(Slot, IsNew)
                 end
             end
         end
@@ -699,9 +703,12 @@ do
             Wake()
         end
 
-        function Themes:LoadPalette(Palette, Name)
+        function Themes:LoadPalette(Palette, Name, Rainbows)
             if type(Palette) ~= "table" then
                 return false
+            end
+            for _, Picker in Themes.Pickers do
+                Picker:SetRainbow(false, false)
             end
 
             -- Two themes can use the same color for different things, so everything has to be known before they swap
@@ -717,6 +724,11 @@ do
             end
             Themes.Current = Name
             Paint(true)
+            -- The pickers aren't there yet when the last theme is loaded, they take it from here
+            Themes.Rainbows = type(Rainbows) == "table" and Rainbows or {}
+            for Key, Picker in Themes.Pickers do
+                Picker:LoadRainbow(Themes.Rainbows[Key])
+            end
             Wake()
             return true
         end
@@ -1317,6 +1329,48 @@ do
             end
         end
 
+        -- Every rainbow color moves in one loop, 60 times a second is as smooth as it gets for a color
+        do
+            local CycleTime = 5
+            local Active = {}
+            local Connection
+            local Waited = 0
+
+            local function Step(Delta)
+                Waited = Waited + Delta
+                if Waited < 1 / 61 then
+                    return
+                end
+                local Passed = Waited
+                Waited = 0
+                for Picker, Hue in table.clone(Active) do
+                    Hue = (Hue + Passed * Picker.RainbowSpeed / 100 / CycleTime) % 1
+                    Active[Picker] = Hue
+                    local Success, Problem = pcall(Picker.ShowRainbow, Picker, Hue)
+                    if not Success then
+                        Active[Picker] = nil
+                        warn("stopped a rainbow color, " .. tostring(Problem))
+                    end
+                end
+            end
+
+            -- The same speed means the same color, however late it is turned on
+            function Library:AddRainbow(Picker)
+                Active[Picker] = os.clock() * Picker.RainbowSpeed / 100 / CycleTime % 1
+                if not Connection then
+                    Connection = RunService.PreRender:Connect(Step)
+                end
+            end
+
+            function Library:RemoveRainbow(Picker)
+                Active[Picker] = nil
+                if Connection and not next(Active) then
+                    Connection:Disconnect()
+                    Connection = nil
+                end
+            end
+        end
+
         -- Built-in themes are always listed first and can't be saved over or deleted
         function Library:IsDefaultTheme(Name)
             Name = tostring(Name or ""):lower()
@@ -1328,11 +1382,17 @@ do
         end
 
         -- Theme code is plain text: "--theme name" first, then one color per line. It is only read, never run.
-        local function ToThemeCode(Name, Palette)
+        -- A color that is rainbow has its speed, strength and brightness behind it
+        local function ToThemeCode(Name, Palette, Rainbows)
             local Lines = { "--" .. Name }
             for _, Field in Themes.Fields do
-                local Color = Themes:FromHex(Palette[Field.Key]) or Themes:FromHex(Themes.Presets.Default[Field.Key])
-                table.insert(Lines, string.format('%s = "#%s"', Field.Key, Themes:Hex(Color)))
+                local Color = Themes:FromHex(Palette[Field.Key]) or Themes:FromHex(Themes.Presets.default[Field.Key])
+                local Line = string.format('%s = "#%s"', Field.Key, Themes:Hex(Color))
+                local Rainbow = type(Rainbows) == "table" and Rainbows[Field.Key]
+                if type(Rainbow) == "table" then
+                    Line = Line .. string.format(" rainbow %g %g %g", tonumber(Rainbow.Speed) or 100, tonumber(Rainbow.Sat) or 1, tonumber(Rainbow.Vib) or 1)
+                end
+                table.insert(Lines, Line)
             end
             return table.concat(Lines, "\n")
         end
@@ -1341,18 +1401,23 @@ do
             local Name = Code:match("^%s*%-%-+[ \t]*([^\r\n]*)")
             Name = Name and Name:match("^(.-)%s*$")
 
-            local Found = {}
-            for Key, Hex in Code:gmatch('([%a%.]+)["%]%s]*[=:]%s*"?#(%x%x%x%x%x%x)') do
+            local Found, FoundRainbows = {}, {}
+            for Key, Hex, Rest in Code:gmatch('([%a%.]+)["%]%s]*[=:]%s*"?#(%x%x%x%x%x%x)([^\r\n]*)') do
                 Found[Key:lower()] = "#" .. Hex:upper()
+                local Speed, Sat, Vib = Rest:match('^["%s]*rainbow%s+([%d%.]+)%s+([%d%.]+)%s+([%d%.]+)')
+                if Speed then
+                    FoundRainbows[Key:lower()] = { Speed = tonumber(Speed), Sat = tonumber(Sat), Vib = tonumber(Vib) }
+                end
             end
 
-            local Palette, Count = {}, 0
+            local Palette, Rainbows, Count = {}, {}, 0
             for _, Field in Themes.Fields do
                 local Hex = Found[Field.Key:lower()]
                 Count = Count + (Hex and 1 or 0)
-                Palette[Field.Key] = Hex or Themes.Presets.Default[Field.Key]
+                Palette[Field.Key] = Hex or Themes.Presets.default[Field.Key]
+                Rainbows[Field.Key] = FoundRainbows[Field.Key:lower()]
             end
-            return Name, Count > 0 and Palette or nil
+            return Name, Count > 0 and Palette or nil, Rainbows
         end
 
         -- Export returns the code for a theme. Import takes that code and returns the new theme's name,
@@ -1367,7 +1432,7 @@ do
             local Folder = Assets.Folders.Themes
 
             if Action == "Import" then
-                local NewName, Palette = FromThemeCode(tostring(Name or ""))
+                local NewName, Palette, Rainbows = FromThemeCode(tostring(Name or ""))
                 if not Palette then
                     return false, "code"
                 end
@@ -1379,7 +1444,7 @@ do
                         return false, "exists", Existing
                     end
                 end
-                local Success = pcall(writefile, Folder .. "/" .. NewName .. ".json", HttpService:JSONEncode({ Version = 1, Colors = Palette }))
+                local Success = pcall(writefile, Folder .. "/" .. NewName .. ".json", HttpService:JSONEncode({ Version = 1, Colors = Palette, Rainbows = next(Rainbows) and Rainbows or nil }))
                 return Success and NewName, "file"
             end
 
@@ -1421,11 +1486,13 @@ do
 
             local Path = Folder .. "/" .. Name .. ".json"
             if Action == "Save" then
-                local Colors = {}
+                local Colors, Rainbows = {}, {}
                 for _, Field in ipairs(Themes.Fields) do
-                    Colors[Field.Key] = "#" .. Themes:Hex(Themes:Get(Field.Key))
+                    local Picker = Themes.Pickers[Field.Key]
+                    Colors[Field.Key] = "#" .. Themes:Hex(Picker and Picker.Rainbow and Picker.Base or Themes:Get(Field.Key))
+                    Rainbows[Field.Key] = Picker and Picker:GetRainbow()
                 end
-                local Success = pcall(writefile, Path, HttpService:JSONEncode({ Version = 1, Colors = Colors }))
+                local Success = pcall(writefile, Path, HttpService:JSONEncode({ Version = 1, Colors = Colors, Rainbows = next(Rainbows) and Rainbows or nil }))
                 if Success then
                     Themes.Current = Name
                     KeepTheme(Name)
@@ -1444,9 +1511,9 @@ do
                     return false
                 end
                 if Action == "Export" then
-                    return ToThemeCode(Name, Data.Colors)
+                    return ToThemeCode(Name, Data.Colors, Data.Rainbows)
                 end
-                return Themes:LoadPalette(Data.Colors, Name) and KeepTheme(Name)
+                return Themes:LoadPalette(Data.Colors, Name, Data.Rainbows) and KeepTheme(Name)
             elseif Action == "Delete" then
                 if Themes.Current == Name then
                     KeepTheme("default")
@@ -8380,6 +8447,8 @@ do
                 local Color = typeof(Options.Default) == "Color3" and Options.Default or typeof(Options.Color) == "Color3" and Options.Color or Color3.fromRGB(255, 255, 255)
                 local Alpha = typeof(Options.Alpha) == "number" and math.clamp(Options.Alpha, 0, 1) or typeof(Options.Transparency) == "number" and math.clamp(1 - Options.Transparency, 0, 1) or 1
                 local H, S, V = Color:ToHSV()
+                -- The row with the rainbow switch, Rainbow = false leaves it out
+                local RainbowSpace = Options.Rainbow ~= false and 22 or 0
 
                 --Color
                 do
@@ -8449,7 +8518,7 @@ do
                     --Popup
                     local Popup = Instance.new("CanvasGroup")
                     Popup.Name = "Colorpicker menu"
-                    Popup.Size = UDim2.fromOffset(250, 270)
+                    Popup.Size = UDim2.fromOffset(250, 270 + RainbowSpace)
                     Popup.BackgroundColor3 = Theme.Backgrounds.First
                     Popup.BorderSizePixel = 0
                     Popup.GroupTransparency = 1
@@ -8549,7 +8618,7 @@ do
                     local Field = Instance.new("Frame")
                     Field.Name = "Colorpicker"
                     Field.Position = UDim2.fromOffset(5, 5)
-                    Field.Size = UDim2.new(1, -45, 1, -45)
+                    Field.Size = UDim2.new(1, -45, 1, -45 - RainbowSpace)
                     Field.BackgroundColor3 = Color3.fromHSV(H, 1, 1)
                     Field.BorderSizePixel = 0
                     Field.ZIndex = 102
@@ -8628,7 +8697,7 @@ do
                     local HueBar = Instance.new("Frame")
                     HueBar.Name = "Hue bar"
                     HueBar.Position = UDim2.new(1, -32, 0, 5)
-                    HueBar.Size = UDim2.new(0, 27, 1, -45)
+                    HueBar.Size = UDim2.new(0, 27, 1, -45 - RainbowSpace)
                     HueBar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
                     HueBar.BorderSizePixel = 0
                     HueBar.ZIndex = 102
@@ -8688,7 +8757,7 @@ do
                     --Alpha
                     local AlphaBar = Instance.new("Frame")
                     AlphaBar.Name = "Alpha bar"
-                    AlphaBar.Position = UDim2.new(0, 5, 1, -32)
+                    AlphaBar.Position = UDim2.new(0, 5, 1, -32 - RainbowSpace)
                     AlphaBar.Size = UDim2.new(1, -10, 0, 27)
                     AlphaBar.BackgroundColor3 = Theme.Backgrounds.Second
                     AlphaBar.BorderSizePixel = 0
@@ -8770,7 +8839,9 @@ do
                         Alpha = Alpha,
                         Hue = H,
                         Sat = S,
-                        Vib = V
+                        Vib = V,
+                        Rainbow = false,
+                        RainbowSpeed = 100
                     }
 
                     --Right click menu
@@ -8873,13 +8944,16 @@ do
                             Label.TextColor3 = Theme.Text.Unselected
 
                             if Name == "Reset" then
+                                Colorpicker:SetRainbow(false, false)
                                 Colorpicker:SetAlpha(Alpha, false)
                                 Colorpicker:Set(Color)
                             elseif Name == "Copy" then
-                                Clipboard = { Colorpicker.Color, Colorpicker.Alpha }
+                                Clipboard = { Colorpicker.Rainbow and Colorpicker.Base or Colorpicker.Color, Colorpicker.Alpha, Colorpicker:GetRainbow() }
                             elseif Name == "Paste" and Clipboard then
+                                Colorpicker:SetRainbow(false, false)
                                 Colorpicker:SetAlpha(Clipboard[2], false)
                                 Colorpicker:Set(Clipboard[1])
+                                Colorpicker:LoadRainbow(Clipboard[3])
                             end
 
                             Colorpicker:CloseContext()
@@ -8894,6 +8968,12 @@ do
 
                     function Colorpicker:Set(Value, Fire)
                         if typeof(Value) ~= "Color3" then
+                            return
+                        end
+
+                        -- It stays rainbow, this is the color it goes back to
+                        if Colorpicker.Rainbow then
+                            Colorpicker.Base = Value
                             return
                         end
 
@@ -8971,6 +9051,134 @@ do
                         return Colorpicker.Color, Colorpicker.Alpha
                     end
 
+                    local RainbowToggle, RainbowSlider
+                    local Watched = false
+
+                    -- Runs for every step of the rainbow, so there are no animations in here
+                    function Colorpicker:ShowRainbow(Hue)
+                        local Value = Color3.fromHSV(Hue, Colorpicker.Sat, Colorpicker.Vib)
+                        Colorpicker.Hue = Hue
+                        Colorpicker.Color = Value
+                        ColorBox.BackgroundColor3 = Value
+                        ColorBoxStroke.Color = Value
+
+                        if Popup.Visible then
+                            Field.BackgroundColor3 = Color3.fromHSV(Hue, 1, 1)
+                            HueCursor.Position = UDim2.new(0, 0, Hue, 0)
+                            AlphaFill.BackgroundColor3 = Value
+                        end
+                        if Colorpicker.Flag then
+                            Flags[Colorpicker.Flag] = Value
+                        end
+                        if Colorpicker.Callback then
+                            Colorpicker.Callback(Value, Colorpicker.Alpha)
+                        end
+                    end
+
+                    -- How strong and how bright the rainbow is, the field sets it
+                    function Colorpicker:SetRainbowLook(Sat, Vib)
+                        Colorpicker.Sat = math.clamp(tonumber(Sat) or 1, 0, 1)
+                        Colorpicker.Vib = math.clamp(tonumber(Vib) or 1, 0, 1)
+                        if FieldCursorTween then FieldCursorTween:Cancel() end
+                        FieldCursor.Position = UDim2.new(Colorpicker.Sat, 0, 1 - Colorpicker.Vib, 0)
+                    end
+
+                    function Colorpicker:SetRainbowSpeed(Speed)
+                        Colorpicker.RainbowSpeed = math.clamp(tonumber(Speed) or 100, 5, 300)
+                        if RainbowSlider and RainbowSlider:Get() ~= Colorpicker.RainbowSpeed then
+                            RainbowSlider:Set(Colorpicker.RainbowSpeed, false)
+                        end
+                    end
+
+                    function Colorpicker:SetRainbow(Value, Fire)
+                        Value = Value == true and RainbowSpace > 0
+                        if Value == Colorpicker.Rainbow then
+                            return
+                        end
+
+                        if Value then
+                            Colorpicker.Base = Colorpicker.Color
+                            Colorpicker.Rainbow = true
+                            for _, Tween in { FieldColorTween, HueCursorTween, AlphaColorTween } do
+                                Tween:Cancel()
+                            end
+                            -- Pale and dark colors would hardly show one
+                            Colorpicker:SetRainbowLook(Colorpicker.Sat < 0.5 and 1 or Colorpicker.Sat, Colorpicker.Vib < 0.5 and 1 or Colorpicker.Vib)
+                            Library:AddRainbow(Colorpicker)
+                            if not Watched then
+                                Watched = true
+                                ColorBox.Destroying:Connect(function()
+                                    Library:RemoveRainbow(Colorpicker)
+                                end)
+                            end
+                        else
+                            Colorpicker.Rainbow = false
+                            Library:RemoveRainbow(Colorpicker)
+                            Colorpicker:Set(Colorpicker.Base, Fire)
+                        end
+
+                        if RainbowToggle and RainbowToggle:Get() ~= Value then
+                            RainbowToggle:Set(Value, true)
+                        end
+                    end
+
+                    -- What configs and themes keep, nil when it's off
+                    function Colorpicker:GetRainbow()
+                        return Colorpicker.Rainbow and {
+                            Speed = Colorpicker.RainbowSpeed,
+                            Sat = math.floor(Colorpicker.Sat * 100 + 0.5) / 100,
+                            Vib = math.floor(Colorpicker.Vib * 100 + 0.5) / 100
+                        } or nil
+                    end
+
+                    function Colorpicker:LoadRainbow(Saved)
+                        if type(Saved) ~= "table" then
+                            Colorpicker:SetRainbow(false)
+                            return
+                        end
+                        Colorpicker:SetRainbowSpeed(Saved.Speed)
+                        Colorpicker:SetRainbow(true)
+                        Colorpicker:SetRainbowLook(Saved.Sat, Saved.Vib)
+                    end
+
+                    -- Most pickers are never opened, so these are made the first time
+                    local function AddRainbowRow()
+                        if RainbowToggle or RainbowSpace == 0 then
+                            return
+                        end
+
+                        local function Holder(Position, Size)
+                            local Frame = Instance.new("Frame")
+                            Frame.Name = "Rainbow"
+                            Frame.BackgroundTransparency = 1
+                            Frame.BorderSizePixel = 0
+                            Frame.Position = Position
+                            Frame.Size = Size
+                            Frame.ZIndex = 107
+                            Frame.Parent = Inner
+                            return { Window = Toggle.Window, Elements = Frame }
+                        end
+
+                        RainbowToggle = Panels.Main:Toggle(Holder(UDim2.new(0, -4, 1, -21), UDim2.fromOffset(80, 15)), {
+                            Name = "rainbow",
+                            Default = Colorpicker.Rainbow,
+                            Keybind = false,
+                            Callback = function(Value)
+                                Colorpicker:SetRainbow(Value)
+                            end
+                        })
+                        RainbowSlider = Panels.Main:Slider(Holder(UDim2.new(0, 76, 1, -21), UDim2.new(1, -72, 0, 15)), {
+                            Name = "speed",
+                            Min = 5,
+                            Max = 300,
+                            Default = Colorpicker.RainbowSpeed,
+                            Compact = true,
+                            Callback = function(Value)
+                                Colorpicker:SetRainbowSpeed(Value)
+                            end
+                        })
+                    end
+
                     local Strokes = {}
                     for _, Child in ipairs(Popup:GetChildren()) do
                         if Child:IsA("UIStroke") then
@@ -9014,6 +9222,7 @@ do
                     end)
 
                     function Colorpicker:Open()
+                        AddRainbowRow()
                         if Panels.Main.CurrentDropdown then
                             Panels.Main.CurrentDropdown:Close()
                         end
@@ -9109,6 +9318,22 @@ do
 
                     local MovingField, MovingHue, MovingAlpha = false, false, false
 
+                    local function PickField(Sat, Vib)
+                        if Colorpicker.Rainbow then
+                            Colorpicker:SetRainbowLook(Sat, Vib)
+                        else
+                            Colorpicker:Set(Color3.fromHSV(Colorpicker.Hue, Sat, Vib))
+                        end
+                    end
+
+                    -- The rainbow moves the hue by itself
+                    local function PickHue(Hue)
+                        if not Colorpicker.Rainbow then
+                            Colorpicker.Hue = Hue
+                            Colorpicker:Set(Color3.fromHSV(Hue, Colorpicker.Sat, Colorpicker.Vib))
+                        end
+                    end
+
                     FieldButton.InputBegan:Connect(function(Input)
                         if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then
                             return
@@ -9116,7 +9341,7 @@ do
                         MovingField = true
                         local X = math.clamp((Input.Position.X - Field.AbsolutePosition.X) / math.max(Field.AbsoluteSize.X, 1), 0, 1)
                         local Y = math.clamp((Input.Position.Y - Field.AbsolutePosition.Y) / math.max(Field.AbsoluteSize.Y, 1), 0, 1)
-                        Colorpicker:Set(Color3.fromHSV(Colorpicker.Hue, X, 1 - Y))
+                        PickField(X, 1 - Y)
                     end)
 
                     HueButton.InputBegan:Connect(function(Input)
@@ -9125,8 +9350,7 @@ do
                         end
                         MovingHue = true
                         local Hue = math.clamp((Input.Position.Y - HueBar.AbsolutePosition.Y) / math.max(HueBar.AbsoluteSize.Y, 1), 0, 1)
-                        Colorpicker.Hue = Hue
-                        Colorpicker:Set(Color3.fromHSV(Hue, Colorpicker.Sat, Colorpicker.Vib))
+                        PickHue(Hue)
                     end)
 
                     AlphaButton.InputBegan:Connect(function(Input)
@@ -9148,11 +9372,10 @@ do
                         if MovingField then
                             local X = math.clamp((Input.Position.X - Field.AbsolutePosition.X) / math.max(Field.AbsoluteSize.X, 1), 0, 1)
                             local Y = math.clamp((Input.Position.Y - Field.AbsolutePosition.Y) / math.max(Field.AbsoluteSize.Y, 1), 0, 1)
-                            Colorpicker:Set(Color3.fromHSV(Colorpicker.Hue, X, 1 - Y))
+                            PickField(X, 1 - Y)
                         elseif MovingHue then
                             local Hue = math.clamp((Input.Position.Y - HueBar.AbsolutePosition.Y) / math.max(HueBar.AbsoluteSize.Y, 1), 0, 1)
-                            Colorpicker.Hue = Hue
-                            Colorpicker:Set(Color3.fromHSV(Hue, Colorpicker.Sat, Colorpicker.Vib))
+                            PickHue(Hue)
                         elseif MovingAlpha then
                             Colorpicker:SetAlpha((Input.Position.X - AlphaBar.AbsolutePosition.X) / math.max(AlphaBar.AbsoluteSize.X, 1))
                         end
@@ -9202,7 +9425,8 @@ do
                         local InsideColorBox = Mouse.X >= ColorBoxPosition.X and Mouse.X <= ColorBoxPosition.X + ColorBoxSize.X
                             and Mouse.Y >= ColorBoxPosition.Y and Mouse.Y <= ColorBoxPosition.Y + ColorBoxSize.Y
 
-                        if not InsidePopup and not InsideColorBox then
+                        -- The box to type the speed in is outside of it
+                        if not InsidePopup and not InsideColorBox and not Panels.Main.CurrentSliderInput then
                             Colorpicker:Close()
                         end
                     end)
@@ -9241,12 +9465,14 @@ do
                         Components[Options.Flag] = {
                             Get = function()
                                 return {
-                                    Color = Themes:Hex(Colorpicker.Color),
-                                    Alpha = Colorpicker.Alpha
+                                    Color = Themes:Hex(Colorpicker.Rainbow and Colorpicker.Base or Colorpicker.Color),
+                                    Alpha = Colorpicker.Alpha,
+                                    Rainbow = Colorpicker:GetRainbow()
                                 }
                             end,
                             Set = function(Value)
                                 if type(Value) == "table" then
+                                    Colorpicker:SetRainbow(false, false)
                                     local NewColor = Value.Color
                                     if type(NewColor) == "string" then
                                         NewColor = Themes:FromHex(NewColor)
@@ -9258,6 +9484,7 @@ do
                                     if typeof(NewColor) == "Color3" then
                                         Colorpicker:Set(NewColor)
                                     end
+                                    Colorpicker:LoadRainbow(Value.Rainbow)
                                 elseif type(Value) == "string" then
                                     local NewColor = Themes:FromHex(Value)
                                     if NewColor then
@@ -11749,11 +11976,13 @@ extension:tab({
                 ExtensionColor = LookSection:Colorpicker({
                     Name = "color",
                     Default = DefaultExtensionColor,
+                    Rainbow = false,
                     Callback = UpdateLook
                 })
                 ExtensionSecondColor = LookSection:Colorpicker({
                     Name = "second color",
                     Default = DefaultSecondColor,
+                    Rainbow = false,
                     Callback = UpdateLook
                 })
                 ExtensionLoadToggle = LookSection:Toggle({
@@ -12302,10 +12531,16 @@ extension:tab({
                                 Default = Themes:Get(Key),
                                 Flag = Flag,
                                 Callback = function(Value)
+                                    -- A rainbow is part of the theme, so it's still that one
+                                    local Current = Themes.Current
                                     Themes:SetColor(Key, Value)
+                                    if Themes.Pickers[Key].Rainbow then
+                                        Themes.Current = Current
+                                    end
                                 end
                             })
                             Themes.Pickers[Key] = Color
+                            Color:LoadRainbow(Themes.Rainbows[Key])
                             Components[Flag] = {
                                 Get = function()
                                     return Themes:Hex(Themes:Get(Key))
