@@ -1127,7 +1127,7 @@ do
             Panels.Main:Watermark(Window)
             Panels.Main:Keybinds(Window)
             Window.Notifications = Panels.Main:Notifications(Window)
-            Window:SetOpen(true)
+            Window:SetOpen(Config.Open ~= false)
 
             function Window:SetBind(Key)
                 if Key ~= nil and typeof(Key) ~= "EnumItem" then
@@ -2139,9 +2139,18 @@ do
 
 
                 --Keybind
-                local MenuOpen = true
+                -- Open = false starts it hidden, the keybind shows it
+                local MenuOpen = Config.Open ~= false
                 local MenuTween
                 local MenuTweens = {}
+
+                if not MenuOpen then
+                    MainMenu.Visible = false
+                    MainMenu.GroupTransparency = 1
+                    MainMenuOutline.Transparency = 1
+                    MainMenuInline.Transparency = 1
+                    Shadow.Transparency = 1
+                end
 
                 InputHub.Began:Connect(function(Input, Processed)
                     if Processed then
