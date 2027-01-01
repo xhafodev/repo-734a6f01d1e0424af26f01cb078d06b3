@@ -488,6 +488,11 @@ do
         end
 
         --Fonts and themes are shared by every game, configs and extensions belong to the game you are in
+        --It has no id yet when this runs very early, and without one every game would use the same folder
+        local Early = os.clock()
+        while game.GameId == 0 and game.PlaceId == 0 and os.clock() - Early < 10 do
+            task.wait()
+        end
         local GameId = game.GameId ~= 0 and game.GameId or game.PlaceId
         local GameRoot = Root .. "/games/" .. string.format("%.0f", GameId)
 
@@ -518,19 +523,60 @@ do
         end
 
 
+        --The first versions had one extensions folder for every game. Nothing reads it, so an empty one goes away
+        pcall(function()
+            local Old = Root .. "/Extensions"
+            if isfolder(Old) and #listfiles(Old) == 0 then
+                delfolder(Old)
+            end
+        end)
+
+
         Assets = {}
         Assets.Folders = Folders
 
 
-        --Fonts
-        do
-            local Fonts = {}
+        --Downloads
+        --Everything that isn't installed yet is downloaded at once. After 10 seconds the menu opens without what's missing,
+        --and that is tried again the next time
+        local Deadline = os.clock() + 10
 
-            local FontPath = Folders.MenuFonts
+        local function WaitFor(Callbacks)
+            local Left = #Callbacks
+            for _, Callback in Callbacks do
+                task.spawn(function()
+                    pcall(Callback)
+                    Left = Left - 1
+                end)
+            end
+            while Left > 0 and os.clock() < Deadline do
+                task.wait()
+            end
+        end
+
+        local function IsFont(Data)
+            if type(Data) ~= "string" or #Data < 1000 then
+                return false
+            end
+            local Start = Data:sub(1, 4)
+            return Start == "\0\1\0\0" or Start == "OTTO" or Start == "true"
+        end
+
+        do
+            local Sources = {
+                [Folders.MenuFonts] = {
+                    Url = "https://raw.githubusercontent.com/dacces/HolyFonts/main/",
+                    Files = { "MSSansSerifBitmap", "MSSansSerifBitmapBold", "JetBrainsMono-Regular" }
+                },
+                [Folders.EspFonts] = {
+                    Url = "https://raw.githubusercontent.com/Collinbarr/lukewarm-soup-tribunal/main/assets/",
+                    Files = { "minecraftia", "tahomapixel", "proggysmall", "smallestpixel", "04b03", "tahomathin" }
+                }
+            }
 
             --They used to be one folder up
             for _, File in { "MSSansSerifBitmap.ttf", "MSSansSerifBitmapBold.ttf", "JetBrainsMono-Regular.ttf", "MSSansSerifBitmap.font", "JetBrainsMono.font" } do
-                local Old, New = Folders.Fonts .. "/" .. File, FontPath .. "/" .. File
+                local Old, New = Folders.Fonts .. "/" .. File, Folders.MenuFonts .. "/" .. File
                 pcall(function()
                     if isfile(Old) then
                         if not isfile(New) then
@@ -541,57 +587,67 @@ do
                 end)
             end
 
+            local Downloads = {}
+            for Path, Source in Sources do
+                for _, Name in Source.Files do
+                    local File = Path .. "/" .. Name .. ".ttf"
+                    local Success, Data = pcall(function()
+                        return isfile(File) and readfile(File)
+                    end)
+                    if not (Success and IsFont(Data)) then
+                        table.insert(Downloads, function()
+                            for _ = 1, 3 do
+                                local Loaded, Body = pcall(game.HttpGet, game, Source.Url .. Name .. ".ttf")
+                                if Loaded and IsFont(Body) then
+                                    writefile(File, Body)
+                                    return
+                                end
+                                task.wait(0.5)
+                            end
+                        end)
+                    end
+                end
+            end
+            WaitFor(Downloads)
+        end
+
+
+        --Fonts
+        do
+            local Fonts = {}
+
+            local FontPath = Folders.MenuFonts
+
             local RegularPath = FontPath .. "/MSSansSerifBitmap.ttf"
             local BoldPath = FontPath .. "/MSSansSerifBitmapBold.ttf"
             local MonoPath = FontPath .. "/JetBrainsMono-Regular.ttf"
 
 
-            if not isfile(RegularPath) then
-                writefile(RegularPath, game.HttpGet(game, "https://github.com/dacces/HolyFonts/raw/main/MSSansSerifBitmap.ttf"))
+            --Roblox's own font when it could not be downloaded
+            local function LoadFamily(Name, Faces, Fallback)
+                local Loaded, Asset = pcall(function()
+                    for _, Face in Faces do
+                        Face.style = "Normal"
+                        Face.assetId = getcustomasset(Face.assetId)
+                    end
+                    local Path = FontPath .. "/" .. Name .. ".font"
+                    writefile(Path, HttpService:JSONEncode({ name = Name, faces = Faces }))
+                    return getcustomasset(Path)
+                end)
+                if Loaded and Asset then
+                    return Asset
+                end
+                warn("using a default font instead of " .. Name .. ", it could not be installed")
+                return Font.fromEnum(Fallback).Family
             end
 
-            if not isfile(BoldPath) then
-                writefile(BoldPath, game.HttpGet(game, "https://github.com/dacces/HolyFonts/raw/main/MSSansSerifBitmapBold.ttf"))
-            end
-
-            if not isfile(MonoPath) then
-                writefile(MonoPath, game.HttpGet(game, "https://github.com/dacces/HolyFonts/raw/main/JetBrainsMono-Regular.ttf"))
-            end
-
-
-            writefile(FontPath .. "/MSSansSerifBitmap.font", HttpService:JSONEncode({
-                ["name"] = "MSSansSerifBitmap",
-                ["faces"] = {
-                    {
-                        ["name"] = "Regular",
-                        ["weight"] = 400,
-                        ["style"] = "Normal",
-                        ["assetId"] = getcustomasset(RegularPath)
-                    },
-                    {
-                        ["name"] = "Bold",
-                        ["weight"] = 700,
-                        ["style"] = "Normal",
-                        ["assetId"] = getcustomasset(BoldPath)
-                    }
-                }
-            }))
-
-            writefile(FontPath .. "/JetBrainsMono.font", HttpService:JSONEncode({
-                ["name"] = "JetBrainsMono",
-                ["faces"] = {
-                    {
-                        ["name"] = "Regular",
-                        ["weight"] = 400,
-                        ["style"] = "Normal",
-                        ["assetId"] = getcustomasset(MonoPath)
-                    }
-                }
-            }))
-
-
-            local FontAsset = getcustomasset(FontPath .. "/MSSansSerifBitmap.font")
-            local MonoAsset = getcustomasset(FontPath .. "/JetBrainsMono.font")
+            local FontAsset = LoadFamily("MSSansSerifBitmap", {
+                { name = "Regular", weight = 400, assetId = RegularPath },
+                { name = "Bold", weight = 700, assetId = BoldPath }
+            }, Enum.Font.Arial)
+            local MonoAsset = LoadFamily("JetBrainsMono", {
+                { name = "Regular", weight = 400, assetId = MonoPath }
+            }, Enum.Font.RobotoMono)
 
             Fonts["Regular"] = Font.new(FontAsset, Enum.FontWeight.Regular, Enum.FontStyle.Normal)
             Fonts["Bold"] = Font.new(FontAsset, Enum.FontWeight.Bold, Enum.FontStyle.Normal)
@@ -612,9 +668,16 @@ do
                     table.insert(Probes, Probe)
                 end
 
-                pcall(function()
-                    ContentProvider:PreloadAsync(Probes)
-                end)
+                --The pictures the menu uses come along
+                for _, Id in { "rbxassetid://115575573858247", "rbxassetid://4796133259" } do
+                    table.insert(Probes, Id)
+                end
+
+                WaitFor({
+                    function()
+                        ContentProvider:PreloadAsync(Probes)
+                    end
+                })
                 ProbeGui:Destroy()
             end
 
