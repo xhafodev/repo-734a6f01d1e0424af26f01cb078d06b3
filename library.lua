@@ -820,6 +820,25 @@ do
                 return Window.Notifications:Send(Value, Duration)
             end
 
+            function Window:BuiltInTab(TabConfig)
+                local Tab = {
+                    Name = TabConfig.Name,
+                    Window = self,
+                    Selected = false,
+                    BuiltIn = true,
+                    SubTabs = {}
+                }
+
+                table.insert(self.Tabs, Tab)
+                Panels.Main:BottomTab(self, Tab, TabConfig)
+
+                return Tab
+            end
+
+            Panels.Pages:Extensions(Window)
+            Panels.Pages:Configs(Window)
+            Library:RefreshLayout(Window.ScreenGui)
+
             return Window
         end
 
@@ -1879,6 +1898,7 @@ do
                 TabButton.BorderSizePixel = 0
                 TabButton.BackgroundTransparency = 1
                 TabButton.ZIndex = 2
+                TabButton.LayoutOrder = Tab.BuiltIn and 1000 + #Window.Tabs or #Window.Tabs
                 TabButton.Parent = Bottom and Window.BottomTabList or Window.TabList
 
                 local TabTitle = Instance.new("TextLabel")
@@ -2046,7 +2066,15 @@ do
                     return SubTab
                 end
 
-                Tab:SetSelected(#Window.Tabs == 1)
+                -- The window opens on the script's first tab, not on a built-in page
+                local First = not Tab.BuiltIn
+                for _, OtherTab in Window.Tabs do
+                    if OtherTab ~= Tab and not OtherTab.BuiltIn then
+                        First = false
+                        break
+                    end
+                end
+                Tab:SetSelected(First)
             end
 
             function Panels.Main:BottomTab(Window, Tab, Config)
@@ -4338,7 +4366,7 @@ do
 
                 local Options = {}
                 local OptionTweens = {}
-                for Index, Item in ipairs(Items) do
+                local function AddOption(Index, Item)
                     local Option = Instance.new("TextButton")
                     Option.Name = "Option"
                     Option.LayoutOrder = Index
@@ -4395,6 +4423,9 @@ do
                     end)
 
                     Options[Index] = Option
+                end
+                for Index, Item in ipairs(Items) do
+                    AddOption(Index, Item)
                 end
 
                 local FadeTween
@@ -4642,6 +4673,34 @@ do
                     SelectedIndex = Index
                     Dropdown.SelectedIndex = Index
                     Dropdown:Refresh(Fire)
+                end
+
+                -- Keeps what was picked if it is still there
+                function Dropdown:SetItems(NewItems)
+                    local Previous = Dropdown:Get()
+                    for Index, Option in Options do
+                        if OptionTweens[Index] then
+                            OptionTweens[Index]:Cancel()
+                        end
+                        Option:Destroy()
+                    end
+                    table.clear(Options)
+                    table.clear(OptionTweens)
+
+                    Items = NewItems or {}
+                    for Index, Item in ipairs(Items) do
+                        AddOption(Index, Item)
+                    end
+                    ContentHeight = 6 + #Items * 13 + math.max(#Items - 1, 0) * 3 + 7
+                    PanelHeight = math.min(ContentHeight + 2, 118)
+
+                    SelectedIndex = not Multiple and table.find(Items, Previous) or 1
+                    Dropdown.SelectedIndex = SelectedIndex
+                    if Multiple then
+                        Dropdown:Set(Previous, false)
+                    else
+                        Dropdown:Refresh(false)
+                    end
                 end
 
                 function Dropdown:Toggle(NewValue, Fire)
@@ -10348,6 +10407,1703 @@ do
                     end)
 
                     return Notifications
+                end
+            end
+        end
+    end
+
+
+    --Pages
+    -- Every window has these, a script only adds its own tabs
+    do
+        Panels.Pages = {}
+
+        -- the extensions page: lua files kept per game that add their own tab to the menu
+        function Panels.Pages:Extensions(Window)
+            local ExtensionsTab = Window:BuiltInTab({ Name = "extensions", Columns = 1 })
+
+            local Theme = Themes.Default
+            local ExtensionRuns = {}
+            local ExtensionSavingTab
+            local ExtensionEditorTab
+            local ExtensionEditor
+            local ExtensionList
+            local ExtensionNameBox
+            local ExtensionHeading
+            local ExtensionHeadingEffect
+            local ExtensionTitleBox
+            local ExtensionEffectDropdown
+            local ExtensionColor
+            local ExtensionSecondColor
+            local ExtensionLoadToggle
+
+            local DefaultExtensionColor = Theme.Accent
+            local DefaultSecondColor = Color3.fromRGB(255, 255, 255)
+            local EffectItems = { "none", "glow", "outline", "rainbow", "pulse" }
+
+            -- the file the editor is on, "" for one that was never saved. What you typed but didn't save waits in Drafts
+            local NewItem = "new extension"
+            local CurrentFile, SavedText = "", ""
+            local Drafts = {}
+            local ScriptPicker
+            local EditorHeader
+            local UpdateEditorTitle
+            local OpenNewExtension
+
+            local RefreshExtensionList
+            local UnloadExtension
+            local RunExtension
+            local LoadExtensionIntoWorkspace
+            local SaveCurrentExtension
+            local ApplySectionStyle
+            local ThemeAPI
+
+            local function Trim(Value)
+                return tostring(Value or ""):match("^%s*(.-)%s*$")
+            end
+
+            local function Notify(Message, Duration)
+                Message = Trim(Message or "")
+                if Message ~= "" then
+                    Window:Notify(Message, Duration or 3)
+                end
+            end
+
+            local function NormalizeConfig(Config)
+                Config = Config or {}
+                local Result = {}
+                for Key, Value in Config do
+                    Result[Key] = Value
+                end
+
+                local function Alias(Target, ...)
+                    if Result[Target] ~= nil then
+                        return
+                    end
+                    for _, Source in { ... } do
+                        if Config[Source] ~= nil then
+                            Result[Target] = Config[Source]
+                            return
+                        end
+                    end
+                end
+
+                Alias("Name", "name")
+                Alias("Default", "default")
+                Alias("Min", "min", "minimum")
+                Alias("Max", "max", "maximum")
+                Alias("Callback", "callback")
+                Alias("Items", "items", "options")
+                Alias("Flag", "flag")
+                Alias("Suffix", "suffix")
+                Alias("Placeholder", "placeholder")
+                Alias("Multi", "multi")
+                Alias("Height", "height")
+                Alias("Keybind", "keybind", "key")
+                Alias("Mode", "mode")
+                Alias("Text", "text")
+
+                return Result
+            end
+
+            local function CreateSectionWrapper(Section, Record)
+                local Entry = {
+                    Section = Section,
+                    Style = nil
+                }
+                if not Record.Sections then
+                    Record.Sections = {}
+                end
+                table.insert(Record.Sections, Entry)
+
+                local Wrapper = {
+                    Section = Section,
+                    Frame = Section.Frame,
+                    Window = Section.Window,
+                    Entry = Entry
+                }
+
+                function Wrapper:style(Config)
+                    Entry.Style = Config
+                    if Record.DefaultSectionStyle then
+                        ApplySectionStyle(Section, Record.DefaultSectionStyle, Record)
+                    end
+                    ApplySectionStyle(Section, Config, Record)
+                    return self
+                end
+
+                local function Track(Element)
+                    if Element then
+                        table.insert(Record.Elements, Element)
+                        if Element.Flag then
+                            table.insert(Record.Flags, Element.Flag)
+                        end
+                        if Element.KeyFlag then
+                            table.insert(Record.Flags, Element.KeyFlag)
+                        end
+                        if Element.KeybindFlag then
+                            table.insert(Record.Flags, Element.KeybindFlag)
+                        end
+                    end
+                    return Element
+                end
+
+                function Wrapper:toggle(Config)
+                    return Track(Section:Toggle(NormalizeConfig(Config)))
+                end
+
+                function Wrapper:button(Config)
+                    return Track(Section:Button(NormalizeConfig(Config)))
+                end
+
+                function Wrapper:slider(Config)
+                    return Track(Section:Slider(NormalizeConfig(Config)))
+                end
+
+                function Wrapper:range_slider(Config)
+                    return Track(Section:RangeSlider(NormalizeConfig(Config)))
+                end
+
+                Wrapper.rangeslider = Wrapper.range_slider
+                Wrapper.rangeSlider = Wrapper.range_slider
+
+                function Wrapper:dropdown(Config)
+                    return Track(Section:Dropdown(NormalizeConfig(Config)))
+                end
+
+                function Wrapper:textbox(Config)
+                    return Track(Section:Textbox(NormalizeConfig(Config)))
+                end
+
+                function Wrapper:colorpicker(Config)
+                    return Track(Section:Colorpicker(NormalizeConfig(Config)))
+                end
+
+                Wrapper.colorPicker = Wrapper.colorpicker
+
+                function Wrapper:keybind(Config)
+                    return Track(Section:Keybind(NormalizeConfig(Config)))
+                end
+
+                function Wrapper:list(Config)
+                    return Track(Section:List(NormalizeConfig(Config)))
+                end
+
+                function Wrapper:label(Config)
+                    local Normalized = NormalizeConfig(Config)
+                    if Normalized.Name == nil then
+                        Normalized.Name = Normalized.Text or ""
+                    end
+                    return Track(Section:Label(Normalized))
+                end
+
+                function Wrapper:preview(Config)
+                    return Track(Section:Preview(NormalizeConfig(Config)))
+                end
+
+                return Wrapper
+            end
+
+            local function IsMetaKey(Key)
+                local Normalized = Trim(tostring(Key or ""):lower()):gsub("%s+", " ")
+                return Normalized == "title"
+                    or Normalized == "effect"
+                    or Normalized == "color"
+                    or Normalized == "second color"
+                    or Normalized == "second_color"
+                    or Normalized == "secondary color"
+                    or Normalized == "secondary_color"
+                    or Normalized == "secondary"
+                    or Normalized == "secondcolor"
+                    or Normalized == "load"
+                    or Normalized == "auto"
+            end
+
+            local function Unquote(Value)
+                Value = Trim(Value)
+                local Quoted = Value:match('^"(.*)"$') or Value:match("^'(.*)'$")
+                return Quoted or Value
+            end
+
+            local function ColorToHex(Color)
+                return string.format(
+                    "#%02X%02X%02X",
+                    math.floor(math.clamp(Color.R, 0, 1) * 255 + 0.5),
+                    math.floor(math.clamp(Color.G, 0, 1) * 255 + 0.5),
+                    math.floor(math.clamp(Color.B, 0, 1) * 255 + 0.5)
+                )
+            end
+
+            local function ParseColor(Value, Default)
+                Value = Trim(Value)
+                if Value == "" then
+                    return Default
+                end
+
+                local Hex = Value:match("#?(%x%x%x%x%x%x)")
+                if Hex then
+                    return Color3.fromRGB(tonumber(Hex:sub(1, 2), 16), tonumber(Hex:sub(3, 4), 16), tonumber(Hex:sub(5, 6), 16))
+                end
+
+                local R, G, B = Value:match("Color3%.fromRGB%(%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*%)")
+                if not R then
+                    R, G, B = Value:match("(%d+)%s*,%s*(%d+)%s*,%s*(%d+)")
+                end
+                if R then
+                    return Color3.fromRGB(tonumber(R), tonumber(G), tonumber(B))
+                end
+                return Default
+            end
+
+            local ThemeTokenMeta = {
+                __tostring = function(Token)
+                    return "Theme." .. tostring(Token.__theme)
+                end
+            }
+
+            local function ThemeToken(Key)
+                if Themes:Get(Key) == nil then
+                    return nil
+                end
+                return setmetatable({ __theme = Key, Key = Key }, ThemeTokenMeta)
+            end
+
+            ThemeAPI = (function()
+                local API = {}
+                for _, Field in Themes.Fields do
+                    local Parts = {}
+                    for Part in string.gmatch(Field.Key, "[^%.]+") do
+                        table.insert(Parts, Part)
+                    end
+
+                    local Node = API
+                    for Index = 1, #Parts - 1 do
+                        if type(Node[Parts[Index]]) ~= "table" then
+                            Node[Parts[Index]] = {}
+                        end
+                        Node = Node[Parts[Index]]
+                    end
+                    Node[Parts[#Parts]] = ThemeToken(Field.Key)
+                end
+
+                setmetatable(API, {
+                    __call = function(_, Key)
+                        if type(Key) == "table" and Key.__theme then
+                            Key = Key.__theme
+                        end
+                        return Themes:Get(tostring(Key or ""))
+                    end,
+                    __index = function(_, Key)
+                        if Key == "Get" then
+                            return function(_, Name)
+                                return Themes:Get(tostring(Name or ""))
+                            end
+                        elseif Key == "Token" then
+                            return function(_, Name)
+                                return ThemeToken(tostring(Name or ""))
+                            end
+                        elseif Key == "Fields" then
+                            return Themes.Fields
+                        end
+                    end
+                })
+
+                return API
+            end)()
+
+            local function SetThemeBinding(Record, Object, Property, Token)
+                if not Record then
+                    return
+                end
+                Record.ThemeBindings = Record.ThemeBindings or {}
+                for Index = #Record.ThemeBindings, 1, -1 do
+                    local Binding = Record.ThemeBindings[Index]
+                    if Binding.Object == Object and Binding.Property == Property then
+                        table.remove(Record.ThemeBindings, Index)
+                    end
+                end
+                if Token then
+                    table.insert(Record.ThemeBindings, {
+                        Object = Object,
+                        Property = Property,
+                        Token = Token
+                    })
+                end
+            end
+
+            local function ApplyProperties(Object, Properties, Record)
+                if not Object or type(Properties) ~= "table" then
+                    return
+                end
+
+                for Key, Value in Properties do
+                    if Key == "Font" then
+                        Key = "FontFace"
+                    end
+
+                    local Binding = nil
+                    if type(Value) == "table" and Value.__theme then
+                        Binding = Value.__theme
+                        Value = Themes:Get(Binding) or Value
+                    elseif type(Value) == "string" and (Key == "Color" or Key:match("Color3$")) then
+                        local ThemeKey = Value:match("^@(.+)$") or Value:match("^[Tt]heme%.(.+)$") or Value
+                        local ThemeColor = Themes:Get(ThemeKey)
+                        if ThemeColor ~= nil then
+                            Binding = ThemeKey
+                            Value = ThemeColor
+                        elseif not Object:IsA("UIGradient") then
+                            local Current = Object[Key]
+                            local Fallback = typeof(Current) == "Color3" and Current or Color3.new(1, 1, 1)
+                            Value = ParseColor(Value, Fallback)
+                        end
+                    end
+
+                    SetThemeBinding(Record, Object, Key, Binding)
+                    Object[Key] = Value
+                end
+            end
+
+            ApplySectionStyle = function(Section, Config, Record)
+                if not Section or type(Config) ~= "table" then
+                    return
+                end
+
+                local Targets = {
+                    Section = Section.SectionFrame,
+                    Frame = Section.SectionFrame,
+                    SectionFrame = Section.SectionFrame,
+                    Background = Section.SectionFrame,
+                    Outline = Section.Outline,
+                    SectionOutline = Section.SectionOutline,
+                    Inline = Section.Inline,
+                    SectionInline = Section.SectionInline,
+                    Title = Section.Title,
+                    TitleFrame = Section.Title,
+                    TitleGradient = Section.TitleGradient,
+                    TitleInline = Section.TitleInline,
+                    TitleOutline = Section.TitleOutline,
+                    TitleLabel = Section.TitleLabel,
+                    TitleLabelOutline = Section.TitleLabelOutline,
+                    TitleLabelPadding = Section.TitleLabelPadding,
+                    Elements = Section.Elements,
+                    ElementsLayout = Section.ElementsLayout,
+                    Padding = Section.Padding
+                }
+
+                for Key, Value in Config do
+                    if type(Value) == "table" and Targets[Key] then
+                        ApplyProperties(Targets[Key], Value, Record)
+                    elseif type(Value) ~= "function" and not Targets[Key] then
+                        ApplyProperties(Section.SectionFrame, { [Key] = Value }, Record)
+                    end
+                end
+            end
+
+            local TabStyleAliases = {
+                hover = "Hover",
+                mouseenter = "Hover",
+                leave = "Leave",
+                mouseleave = "Leave",
+                selected = "Selected",
+                select = "Selected",
+                unselected = "Unselected",
+                unselect = "Unselected",
+                deselect = "Unselected",
+                click = "Click",
+                clicked = "Click"
+            }
+
+            local function ApplyTabStyle(Extension, SubTab, Config, Record)
+                if not SubTab or type(Config) ~= "table" then
+                    return
+                end
+
+                local Owner = SubTab.Owner
+                local Targets = {
+                    Tab = SubTab,
+                    Title = SubTab.Title,
+                    TitleLabel = SubTab.Title,
+                    TitleOutline = SubTab.TitleOutline,
+                    Outline = SubTab.TitleOutline,
+                    Button = SubTab.Button,
+                    TabButton = SubTab.Button,
+                    Hit = SubTab.Hit,
+                    Selection = SubTab.Selection,
+                    SelectionFrame = SubTab.Selection,
+                    SelectionGradient = Owner and Owner.SubtabSelectionGradient,
+                    SelectionInline = Owner and Owner.SubtabSelectionInline,
+                    SelectionOutline = Owner and Owner.SubtabSelectionOutline,
+                    Group = Owner and Owner.SubtabGroup,
+                    List = Owner and Owner.SubtabList
+                }
+
+                if Record and Record.TabStyleDisconnects then
+                    for _, Disconnect in Record.TabStyleDisconnects do
+                        pcall(Disconnect)
+                    end
+                end
+                local Disconnects = {}
+                if Record then
+                    Record.TabStyleDisconnects = Disconnects
+                end
+
+                for Key, Value in Config do
+                    local EventName = TabStyleAliases[tostring(Key):lower()]
+                    if EventName and type(Value) == "function" then
+                        local Disconnect = SubTab:On(EventName, function(Context, ...)
+                            Context.Extension = Extension
+                            return Value(Context, Extension, ...)
+                        end)
+                        table.insert(Disconnects, Disconnect)
+                    elseif type(Value) == "table" and Targets[Key] then
+                        ApplyProperties(Targets[Key], Value, Record)
+                    elseif type(Value) ~= "function" and not EventName then
+                        ApplyProperties(SubTab.Title, { [Key] = Value }, Record)
+                    end
+                end
+            end
+
+            local function ParseMetadata(Source)
+                local Metadata = {
+                    Title = "",
+                    Effect = "none",
+                    Color = DefaultExtensionColor,
+                    SecondColor = DefaultSecondColor,
+                    Load = false
+                }
+
+                for RawLine in (tostring(Source or "") .. "\n"):gmatch("(.-)\n") do
+                    local Line = RawLine:gsub("\r$", "")
+                    local Key, Value = Line:match("^%s*%-%-%s*([%a_][%a_%s]-)%s*=%s*(.-)%s*$")
+                    if Key then
+                        local Normalized = Trim(Key:lower()):gsub("%s+", " ")
+                        Value = Unquote(Value)
+                        if Normalized == "title" then
+                            Metadata.Title = Value
+                        elseif Normalized == "effect" then
+                            Metadata.Effect = Value ~= "" and Value or "none"
+                        elseif Normalized == "color" then
+                            Metadata.Color = ParseColor(Value, DefaultExtensionColor)
+                        elseif
+                            Normalized == "second color"
+                            or Normalized == "second_color"
+                            or Normalized == "secondary color"
+                            or Normalized == "secondary_color"
+                            or Normalized == "secondary"
+                            or Normalized == "secondcolor"
+                        then
+                            Metadata.SecondColor = ParseColor(Value, DefaultSecondColor)
+                        elseif Normalized == "load" or Normalized == "auto" then
+                            Metadata.Load = Value:lower() == "true"
+                        end
+                    end
+                end
+
+                return Metadata
+            end
+
+            local function StripMetadata(Source)
+                local Lines = {}
+                for RawLine in (tostring(Source or "") .. "\n"):gmatch("(.-)\n") do
+                    local Line = RawLine:gsub("\r$", "")
+                    local Key = Line:match("^%s*%-%-%s*([%a_][%a_%s]-)%s*=")
+                    if not (Key and IsMetaKey(Key)) then
+                        Lines[#Lines + 1] = Line
+                    end
+                end
+
+                local Body = table.concat(Lines, "\n")
+                while true do
+                    local Trimmed = Body:gsub("^[ \t]*\r?\n", "", 1)
+                    if Trimmed == Body then
+                        break
+                    end
+                    Body = Trimmed
+                end
+                return Body
+            end
+
+            local function BuildExtensionSource(Source, Metadata)
+                local Header = {
+                    '-- title = "' .. (Trim(Metadata.Title or ""):gsub('[\r\n"]', "'")) .. '"',
+                    '-- effect = "' .. (Trim(Metadata.Effect or "none"):gsub('[\r\n"]', "'")) .. '"',
+                    '-- color = "' .. ColorToHex(Metadata.Color or DefaultExtensionColor) .. '"',
+                    '-- second color = "' .. ColorToHex(Metadata.SecondColor or DefaultSecondColor) .. '"'
+                }
+                if Metadata.Load then
+                    Header[#Header + 1] = "-- load = true"
+                end
+
+                local Body = StripMetadata(Source)
+                local Text = table.concat(Header, "\n")
+                if Body ~= "" then
+                    Text = Text .. "\n\n" .. Body
+                end
+                return Text
+            end
+
+            local function GetLookFields()
+                local Effect = ExtensionEffectDropdown:Get() or "none"
+                local Color = ExtensionColor:Get()
+                local SecondColor = ExtensionSecondColor:Get()
+                return {
+                    Title = Trim(ExtensionTitleBox:Get()),
+                    Effect = Effect,
+                    Color = Color or DefaultExtensionColor,
+                    SecondColor = SecondColor or DefaultSecondColor,
+                    Load = ExtensionLoadToggle:Get() == true
+                }
+            end
+
+            local function ApplyTabEffect(Record, Look)
+                if Look.Effect == "none" then
+                    if Record.Effect then
+                        Record.Effect:Destroy()
+                        Record.Effect = nil
+                        Record.SubTab.Title.TextColor3 = Record.SubTab.Selected and Theme.Text.Normal or Theme.Text.Unselected
+                    end
+                    return
+                end
+                Record.Effect = Record.Effect or Library:TextEffect(Record.SubTab.Title)
+                Record.Effect:Set(Look.Effect, Look.Color, Look.SecondColor)
+            end
+
+            local function UpdateLookHeading()
+                if not (ExtensionHeadingEffect and ExtensionLoadToggle) then
+                    return
+                end
+
+                local Look = GetLookFields()
+                local Title = Look.Title
+                if Title == "" then
+                    Title = Trim(ExtensionNameBox:Get())
+                end
+                ExtensionHeading:Set(Title ~= "" and Title or "extension", false)
+                ExtensionHeadingEffect:Set(Look.Effect, Look.Color, Look.SecondColor)
+            end
+
+            -- Preview the look, and push it straight to the extension's tab when it is running
+            local function UpdateLook()
+                UpdateLookHeading()
+
+                local Key = Trim(ExtensionNameBox:Get())
+                local Record = ExtensionRuns[Key]
+                if Record and ExtensionLoadToggle then
+                    local Look = GetLookFields()
+                    Record.Title = Look.Title ~= "" and Look.Title or Key
+                    Record.SubTab.Title.Text = Record.Title
+                    ApplyTabEffect(Record, Look)
+                end
+            end
+
+            local function SetLookFields(Metadata)
+                Metadata = Metadata or {}
+                ExtensionTitleBox:Set(Metadata.Title or "", false)
+
+                local Effect = Metadata.Effect or "none"
+                if not table.find(EffectItems, Effect) then
+                    Effect = "none"
+                end
+                ExtensionEffectDropdown:Set(Effect, false)
+                ExtensionColor:Set(Metadata.Color or DefaultExtensionColor, false)
+                ExtensionSecondColor:Set(Metadata.SecondColor or DefaultSecondColor, false)
+                ExtensionLoadToggle:Set(Metadata.Load == true, true)
+                UpdateLookHeading()
+            end
+
+            local function DefaultExtensionSource()
+                return [=[
+local main = extension:section("ui elements", "left")
+
+main:label({ Name = "label: plain text" })
+
+main:toggle({
+    Name = "toggle",
+    Default = true,
+    Callback = function(value)
+        print("toggle", value)
+    end
+})
+
+main:slider({
+    Name = "slider",
+    Min = 0,
+    Max = 100,
+    Default = 50,
+    Suffix = "%",
+    Callback = function(value)
+        print("slider", value)
+    end
+})
+
+main:range_slider({
+    Name = "range slider",
+    Min = 0,
+    Max = 100,
+    Default = { 25, 75 },
+    Suffix = "%",
+    Callback = function(low, high)
+        print("range", low, high)
+    end
+})
+
+main:dropdown({
+    Name = "dropdown",
+    Items = { "option one", "option two", "option three" },
+    Default = "option one",
+    Callback = function(value)
+        print("dropdown", value)
+    end
+})
+
+main:textbox({
+    Name = "textbox",
+    Placeholder = "type something",
+    Callback = function(value)
+        print("textbox", value)
+    end
+})
+
+main:colorpicker({
+    Name = "colorpicker",
+    Default = Color3.fromRGB(204, 204, 255),
+    Callback = function(color)
+        print("color", color)
+    end
+})
+
+main:keybind({
+    Name = "keybind",
+    Default = Enum.KeyCode.E,
+    Callback = function(key)
+        print("keybind", key)
+    end
+})
+
+main:list({
+    Name = "list",
+    Items = { "alpha", "beta", "gamma" },
+    Default = "alpha",
+    Height = 70,
+    Callback = function(value)
+        print("list", value)
+    end
+})
+
+local buttons = main:button({
+    Name = "button",
+    Callback = function()
+        extension.Window:Notify("button clicked", 2)
+    end
+})
+buttons:Add({
+    Name = "second button",
+    Callback = function()
+        extension.Window:Notify("second button clicked", 2)
+    end
+})
+
+main:preview({
+    Title = "Player"
+})
+
+local themeDemo = extension:section("theme + animation", "right")
+themeDemo:style({
+    Section = { BackgroundColor3 = Theme.Backgrounds.Second },
+    Title = { BackgroundColor3 = Theme.Outline.In },
+    TitleLabel = { TextColor3 = Theme.Text.Normal },
+    TitleOutline = { Color = Theme.Outline.Out }
+})
+themeDemo:label({ Name = "theme tokens update when the theme changes" })
+themeDemo:label({ Name = "style a section with group:style({...})" })
+themeDemo:label({ Name = "style the tab with extension:tab({...})" })
+
+extension:tab({
+    Title = { TextColor3 = Theme.Text.Normal },
+    Hover = function(ctx)
+        extension:tween(ctx.Title, { TextTransparency = 0.25 }, TweenInfo.new(0.12))
+    end,
+    Leave = function(ctx)
+        extension:tween(ctx.Title, { TextTransparency = 0 }, TweenInfo.new(0.12))
+    end,
+    Selected = function(ctx)
+        extension:tween(ctx.Title, { TextColor3 = Theme.Accent }, TweenInfo.new(0.12))
+    end,
+    Unselected = function(ctx)
+        extension:tween(ctx.Title, { TextColor3 = Theme.Text.Unselected }, TweenInfo.new(0.12))
+    end
+})
+]=]
+            end
+
+            local function KeepDraft()
+                local Text = ExtensionEditor:Get()
+                Drafts[CurrentFile] = Text ~= SavedText and Text or nil
+            end
+
+            UpdateEditorTitle = function()
+                local Name = Trim(ExtensionNameBox:Get())
+                if Name == "" then
+                    EditorHeader.Text = "editing " .. NewItem .. " (not saved)"
+                    return
+                end
+                local Saved = Name == CurrentFile and ExtensionEditor:Get() == SavedText
+                EditorHeader.Text = "editing " .. Name .. ".lua" .. (Saved and "" or " (not saved)")
+            end
+
+            local function ShowFile(Name, Saved)
+                CurrentFile, SavedText = Name, Saved
+                ScriptPicker:Set(Name ~= "" and Name .. ".lua" or NewItem, false)
+                if Name ~= "" then
+                    ExtensionList:Set(Name, false)
+                end
+                UpdateEditorTitle()
+            end
+
+            local function ForgetFile(Name)
+                Drafts[Name] = nil
+                if CurrentFile == Name then
+                    CurrentFile, SavedText = "", ExtensionEditor:Get()
+                end
+            end
+
+            local function ClearWorkspace()
+                KeepDraft()
+                Drafts[""] = nil
+                local Source = DefaultExtensionSource()
+                ExtensionNameBox:Set("", false)
+                ExtensionEditor:Set(Source, false)
+                SetLookFields({
+                    Title = "",
+                    Effect = "none",
+                    Color = DefaultExtensionColor,
+                    SecondColor = DefaultSecondColor,
+                    Load = false
+                })
+                ShowFile("", Source)
+            end
+
+            ExtensionSavingTab = ExtensionsTab:SubTab({ Name = "loading and saving", Columns = 2 })
+            do
+                local SavingSubTab = ExtensionSavingTab
+                local ExtensionsSection = SavingSubTab:Section({ Name = "extensions", Column = 1 })
+                ExtensionList = ExtensionsSection:List({
+                    Name = "saved extensions",
+                    Items = {},
+                    Height = 118,
+                    Callback = function(Value)
+                        if Value and LoadExtensionIntoWorkspace(Value) then
+                            Notify("loaded " .. Value)
+                        end
+                    end
+                })
+
+                local ManageSection = SavingSubTab:Section({ Name = "manage", Column = 1 })
+                ExtensionNameBox = ManageSection:Textbox({
+                    Name = "name",
+                    Placeholder = "extension name",
+                    Callback = function()
+                        UpdateLookHeading()
+                        UpdateEditorTitle()
+                    end
+                })
+
+                local SaveRunButtons = ManageSection:Button({
+                    Name = "save",
+                    Callback = function()
+                        SaveCurrentExtension()
+                    end
+                })
+                SaveRunButtons:Add({
+                    Name = "run",
+                    Callback = function()
+                        local Name = Trim(ExtensionNameBox:Get())
+                        if Name == "" then
+                            Name = ExtensionList:Get() or ""
+                        end
+
+                        local Source
+                        if Name ~= "" then
+                            Source = Library:ExtensionFile("Read", Name)
+                        end
+                        local FromDisk = type(Source) == "string"
+                        if not FromDisk then
+                            Source = BuildExtensionSource(ExtensionEditor:Get(), GetLookFields())
+                        end
+
+                        local Success, Result = RunExtension(Name, nil, Source)
+                        if Success then
+                            if not FromDisk then
+                                ExtensionNameBox:Set(Result, false)
+                                UpdateEditorTitle()
+                            end
+                            Notify("running " .. Result)
+                        else
+                            Notify("error: " .. tostring(Result))
+                        end
+                    end
+                })
+
+                local EditUnloadButtons = ManageSection:Button({
+                    Name = "edit",
+                    Callback = function()
+                        local Name = Trim(ExtensionNameBox:Get())
+                        if Name == "" then
+                            Name = ExtensionList:Get() or ""
+                        end
+
+                        if Name == "" then
+                            Notify("select an extension")
+                            return
+                        end
+
+                        LoadExtensionIntoWorkspace(Name)
+                        ExtensionEditorTab:SetSelected(true)
+                        task.spawn(function()
+                            RunService.RenderStepped:Wait()
+                            RunService.RenderStepped:Wait()
+                            if ExtensionsTab.SelectedSubTab == ExtensionEditorTab then
+                                ExtensionEditorTab:SetSelected(true)
+                            end
+                        end)
+                        Notify("editing " .. Name)
+                    end
+                })
+                EditUnloadButtons:Add({
+                    Name = "unload",
+                    Callback = function()
+                        local Name = Trim(ExtensionNameBox:Get())
+                        if Name == "" then
+                            Name = ExtensionList:Get() or ""
+                        end
+                        if Name ~= "" and UnloadExtension(Name) then
+                            Notify("unloaded " .. Name)
+                        else
+                            Notify("not running")
+                        end
+                    end
+                })
+
+                local DeleteRefreshButtons = ManageSection:Button({
+                    Name = "delete",
+                    Callback = function()
+                        local Name = Trim(ExtensionNameBox:Get())
+                        if Name == "" then
+                            Name = ExtensionList:Get() or ""
+                        end
+
+                        if Name ~= "" and Library:ExtensionFile("Delete", Name) then
+                            UnloadExtension(Name)
+                            ForgetFile(Name)
+                            local _, NextName = RefreshExtensionList()
+                            if NextName then
+                                LoadExtensionIntoWorkspace(NextName)
+                                Notify("deleted " .. Name)
+                            else
+                                ClearWorkspace()
+                                Notify("this game has no extensions")
+                            end
+                        else
+                            Notify("select a saved extension")
+                        end
+                    end
+                })
+                DeleteRefreshButtons:Add({
+                    Name = "refresh",
+                    Callback = function()
+                        local _, Name = RefreshExtensionList()
+                        if Name then
+                            LoadExtensionIntoWorkspace(Name, true)
+                            Notify("refreshed")
+                        else
+                            ClearWorkspace()
+                            Notify("this game has no extensions")
+                        end
+                    end
+                })
+
+                local LookSection = SavingSubTab:Section({ Name = "look", Column = 2 })
+                ExtensionHeading = LookSection:Label({
+                    Name = "extension"
+                })
+                ExtensionHeading.Frame.Size = UDim2.new(1, 0, 0, 20)
+                ExtensionHeading.Title.FontFace = Assets.Fonts.Bold
+                ExtensionHeading.Title.TextColor3 = Theme.Accent
+                ExtensionHeading.Title.TextSize = 15
+                ExtensionHeading.Title:FindFirstChildOfClass("UIStroke").Thickness = 2
+                ExtensionHeadingEffect = Library:TextEffect(ExtensionHeading.Title)
+
+                ExtensionTitleBox = LookSection:Textbox({
+                    Name = "title",
+                    Placeholder = "title",
+                    Callback = UpdateLook
+                })
+                ExtensionEffectDropdown = LookSection:Dropdown({
+                    Name = "effect",
+                    Items = EffectItems,
+                    Default = "none",
+                    Callback = UpdateLook
+                })
+                ExtensionColor = LookSection:Colorpicker({
+                    Name = "color",
+                    Default = DefaultExtensionColor,
+                    Callback = UpdateLook
+                })
+                ExtensionSecondColor = LookSection:Colorpicker({
+                    Name = "second color",
+                    Default = DefaultSecondColor,
+                    Callback = UpdateLook
+                })
+                ExtensionLoadToggle = LookSection:Toggle({
+                    Name = "load by itself",
+                    Default = false
+                })
+                LookSection:Label({
+                    Name = "press save to keep it"
+                })
+            end
+
+            ExtensionEditorTab = ExtensionsTab:SubTab({ Name = "editor", Columns = 1 })
+            do
+                local EditorSubTab = ExtensionEditorTab
+                local EditorSection = EditorSubTab:Section({ Name = "editor", Column = 1 })
+                EditorHeader = EditorSection.TitleLabel
+
+                ScriptPicker = EditorSection:Dropdown({
+                    Name = "script",
+                    Items = { NewItem },
+                    Inline = true,
+                    Callback = function(Value)
+                        if Value == NewItem then
+                            if CurrentFile ~= "" then
+                                OpenNewExtension()
+                            end
+                        elseif not LoadExtensionIntoWorkspace(Value:sub(1, -5)) then
+                            Notify("could not open " .. Value)
+                            RefreshExtensionList()
+                            ScriptPicker:Set(CurrentFile ~= "" and CurrentFile .. ".lua" or NewItem, false)
+                        end
+                    end
+                })
+
+                local EditorButtons = EditorSection:Button({
+                    Name = "run",
+                    Callback = function()
+                        local Source = BuildExtensionSource(ExtensionEditor:Get(), GetLookFields())
+                        local Name = Trim(ExtensionNameBox:Get())
+                        local Success, Result = RunExtension(Name, nil, Source)
+                        if Success then
+                            ExtensionNameBox:Set(Result, false)
+                            UpdateEditorTitle()
+                            Notify("running " .. Result)
+                        else
+                            Notify("error: " .. tostring(Result))
+                        end
+                    end
+                })
+                EditorButtons:Add({
+                    Name = "save",
+                    Callback = function()
+                        SaveCurrentExtension()
+                    end
+                })
+                EditorButtons:Add({
+                    Name = "new",
+                    Callback = function()
+                        ClearWorkspace()
+                        Notify("new extension")
+                    end
+                })
+
+                local TextButtons = EditorSection:Button({
+                    Name = "select all",
+                    Callback = function()
+                        ExtensionEditor:SelectAll()
+                        Notify("selected all")
+                    end
+                })
+                TextButtons:Add({
+                    Name = "copy all",
+                    Callback = function()
+                        if ExtensionEditor:CopyAll() then
+                            Notify("copied all")
+                        else
+                            Notify("copy failed")
+                        end
+                    end
+                })
+
+                ExtensionEditor = EditorSection:Editor({
+                    Name = "lua",
+                    Height = 250,
+                    Placeholder = "-- extension code",
+                    Callback = function()
+                        UpdateEditorTitle()
+                    end
+                })
+            end
+
+            -- Goes back to the new one you were writing, if there is one
+            OpenNewExtension = function()
+                KeepDraft()
+                local Draft = Drafts[""]
+                ClearWorkspace()
+                if Draft then
+                    ExtensionEditor:Set(Draft, false)
+                    SetLookFields(ParseMetadata(Draft))
+                    UpdateEditorTitle()
+                end
+            end
+
+            local function RefreshThemeBindings()
+                for _, Record in ExtensionRuns do
+                    for _, Binding in Record.ThemeBindings or {} do
+                        if Binding.Object and Binding.Object.Parent then
+                            local Value = Themes:Get(Binding.Token)
+                            if Value ~= nil then
+                                pcall(function()
+                                    Binding.Object[Binding.Property] = Value
+                                end)
+                            end
+                        end
+                    end
+                end
+            end
+
+            Themes:OnChange(RefreshThemeBindings)
+
+            -- An untouched color follows the accent
+            Themes:OnChange(function()
+                local Previous = DefaultExtensionColor
+                DefaultExtensionColor = Theme.Accent
+                if ExtensionColor.Color == Previous and Previous ~= DefaultExtensionColor then
+                    ExtensionColor:Set(DefaultExtensionColor)
+                end
+            end)
+
+            UnloadExtension = function(Key)
+                local Record = ExtensionRuns[Key]
+                if not Record then
+                    return false
+                end
+                ExtensionRuns[Key] = nil
+
+                for _, Element in Record.Elements do
+                    if Element and Element.Window and Element.Window.Keybinds and Element.GetKeybind then
+                        pcall(function()
+                            Element.Window.Keybinds:Remove(Element)
+                        end)
+                    end
+                end
+                for _, Flag in Record.Flags do
+                    Components[Flag] = nil
+                    Flags[Flag] = nil
+                end
+                for _, Cleanup in Record.Cleanups do
+                    pcall(Cleanup)
+                end
+
+                if Record.Effect then
+                    Record.Effect:Destroy()
+                end
+
+                local SubTab = Record.SubTab
+                if SubTab then
+                    local WasSelected = ExtensionsTab.SelectedSubTab == SubTab
+                    for Index, Other in ExtensionsTab.SubTabs do
+                        if Other == SubTab then
+                            table.remove(ExtensionsTab.SubTabs, Index)
+                            break
+                        end
+                    end
+                    if ExtensionsTab.SelectedSubTab == SubTab then
+                        ExtensionsTab.SelectedSubTab = ExtensionSavingTab
+                    end
+                    if SubTab.ContentTween then
+                        SubTab.ContentTween:Cancel()
+                    end
+                    if SubTab.Content then
+                        SubTab.Content:Destroy()
+                    end
+                    if SubTab.Button then
+                        SubTab.Button:Destroy()
+                    end
+                    if WasSelected and ExtensionSavingTab then
+                        ExtensionSavingTab:SetSelected(true)
+                        task.spawn(function()
+                            RunService.RenderStepped:Wait()
+                            RunService.RenderStepped:Wait()
+                            if ExtensionsTab.SelectedSubTab == ExtensionSavingTab then
+                                ExtensionSavingTab:SetSelected(true)
+                            end
+                        end)
+                    end
+                end
+
+                return true
+            end
+
+            RunExtension = function(Key, Title, Source)
+                Key = Trim(Key)
+                Source = tostring(Source or "")
+                local Metadata = ParseMetadata(Source)
+                local MetaTitle = Trim(Metadata.Title or "")
+                if Key == "" then
+                    Key = MetaTitle ~= "" and MetaTitle or "extension"
+                end
+                local DisplayName = Title or (MetaTitle ~= "" and MetaTitle or nil) or Key
+
+                UnloadExtension(Key)
+
+                local ExtSubTab = ExtensionsTab:SubTab({ Name = DisplayName, Columns = 2 })
+                local Record = {
+                    Key = Key,
+                    Title = DisplayName,
+                    SubTab = ExtSubTab,
+                    Elements = {},
+                    Flags = {},
+                    Cleanups = {},
+                    Sections = {},
+                    TabStyleDisconnects = {},
+                    ThemeBindings = {}
+                }
+                ExtensionRuns[Key] = Record
+
+                local Extension = {
+                    Name = DisplayName,
+                    Key = Key,
+                    Window = Window,
+                    SubTab = ExtSubTab,
+                    Tab = ExtSubTab,
+                    Fonts = Assets.Fonts,
+                    Theme = ThemeAPI,
+                    Effect = Metadata.Effect,
+                    Color = Metadata.Color,
+                    SecondColor = Metadata.SecondColor,
+                    AutoLoad = Metadata.Load
+                }
+
+                function Extension:tween(Object, Properties, Info)
+                    if typeof(Properties) == "TweenInfo" then
+                        Properties, Info = Info, Properties
+                    end
+                    local Resolved = {}
+                    for Key, Value in Properties or {} do
+                        if type(Value) == "table" and Value.__theme then
+                            Value = Themes:Get(Value.__theme) or Value
+                        elseif type(Value) == "string" and (Key == "Color" or Key:match("Color3$")) then
+                            local ThemeKey = Value:match("^@(.+)$") or Value:match("^[Tt]heme%.(.+)$") or Value
+                            local ThemeColor = Themes:Get(ThemeKey)
+                            if ThemeColor ~= nil then
+                                Value = ThemeColor
+                            else
+                                local Current = Object and Object[Key]
+                                local Fallback = typeof(Current) == "Color3" and Current or Color3.new(1, 1, 1)
+                                Value = ParseColor(Value, Fallback)
+                            end
+                        end
+                        Resolved[Key] = Value
+                    end
+                    return Library:Animate(Object, Info or Tweens.Default, Resolved)
+                end
+
+                Extension.animate = Extension.tween
+
+                function Extension:on(Event, Callback)
+                    if type(Callback) ~= "function" then
+                        return function() end
+                    end
+                    return ExtSubTab:On(Event, function(Context, ...)
+                        Context.Extension = Extension
+                        return Callback(Context, Extension, ...)
+                    end)
+                end
+
+                function Extension:tab(Config)
+                    ApplyTabStyle(Extension, ExtSubTab, Config, Record)
+                    return Extension
+                end
+
+                function Extension:groupbox(Config)
+                    Record.DefaultSectionStyle = Config
+                    for _, Entry in Record.Sections do
+                        if Record.DefaultSectionStyle then
+                            ApplySectionStyle(Entry.Section, Record.DefaultSectionStyle, Record)
+                        end
+                        if Entry.Style then
+                            ApplySectionStyle(Entry.Section, Entry.Style, Record)
+                        end
+                    end
+                    return Extension
+                end
+
+                Extension.sectionStyle = Extension.groupbox
+
+                function Extension:theme(Config)
+                    Config = Config or {}
+                    local TabConfig = Config.Tab or Config.SubTab or Config.Tabs
+                    if type(TabConfig) == "table" then
+                        Extension:tab(TabConfig)
+                    end
+                    local SectionConfig = Config.Section or Config.Sections or Config.Groupbox or Config.GroupBox or Config.Group
+                    if type(SectionConfig) == "table" then
+                        Extension:groupbox(SectionConfig)
+                    end
+                    return Extension
+                end
+
+                function Extension:section(SectionName, Side)
+                    local Column = 1
+                    if Side == "right" or Side == "Right" or Side == 2 or Side == "2" or Side == "column 2" then
+                        Column = 2
+                    end
+                    local Section = ExtSubTab:Section({ Name = tostring(SectionName or "section"), Column = Column })
+                    local Wrapper = CreateSectionWrapper(Section, Record)
+                    if Record.DefaultSectionStyle then
+                        ApplySectionStyle(Section, Record.DefaultSectionStyle, Record)
+                    end
+                    return Wrapper
+                end
+
+                function Extension:onUnload(Callback)
+                    if type(Callback) == "function" then
+                        table.insert(Record.Cleanups, Callback)
+                    end
+                end
+
+                local Wrapped = "local extension = ...\nlocal Extension = extension\nlocal Theme = extension.Theme\n" .. Source
+                local Loader, CompileError = loadstring(Wrapped, "=" .. DisplayName)
+                if not Loader then
+                    UnloadExtension(Key)
+                    return false, CompileError
+                end
+
+                local Success, ExecuteError = pcall(Loader, Extension)
+                if not Success then
+                    UnloadExtension(Key)
+                    return false, ExecuteError
+                end
+
+                ApplyTabEffect(Record, Metadata)
+                ExtSubTab:SetSelected(true)
+                task.spawn(function()
+                    RunService.RenderStepped:Wait()
+                    RunService.RenderStepped:Wait()
+                    if ExtensionsTab.SelectedSubTab == ExtSubTab then
+                        ExtSubTab:SetSelected(true)
+                    end
+                end)
+
+                return true, Key, DisplayName
+            end
+
+            LoadExtensionIntoWorkspace = function(Name, FromDisk)
+                Name = Trim(Name)
+                if Name == "" then
+                    return false
+                end
+
+                local Source = Library:ExtensionFile("Read", Name)
+                if type(Source) ~= "string" then
+                    return false
+                end
+
+                KeepDraft()
+                local Text = not FromDisk and Drafts[Name] or Source
+                ExtensionNameBox:Set(Name, false)
+                ExtensionEditor:Set(Text, false)
+                SetLookFields(ParseMetadata(Text))
+                ShowFile(Name, Source)
+                return true
+            end
+
+            SaveCurrentExtension = function()
+                local Name = Trim(ExtensionNameBox:Get())
+                local Look = GetLookFields()
+                if Name == "" then
+                    Name = Trim(Look.Title)
+                end
+                if Name == "" then
+                    Notify("name required")
+                    return false
+                end
+
+                local Source = BuildExtensionSource(ExtensionEditor:Get(), Look)
+                if not Library:ExtensionFile("Save", Name, Source) then
+                    Notify("could not save")
+                    return false
+                end
+
+                ExtensionNameBox:Set(Name, false)
+                ExtensionEditor:Set(Source, false)
+                RefreshExtensionList(Name)
+                SetLookFields(Look)
+                Drafts[CurrentFile], Drafts[Name] = nil, nil
+                ShowFile(Name, Source)
+                Notify("saved " .. Name)
+                return true
+            end
+
+            RefreshExtensionList = function(SelectName)
+                local Names = Library:ExtensionFile("List")
+                ExtensionList:SetItems(Names)
+
+                local Files = { NewItem }
+                for _, File in Names do
+                    table.insert(Files, File .. ".lua")
+                end
+                ScriptPicker:SetItems(Files)
+
+                local Current = ExtensionList:Get()
+                local Name
+                if SelectName and table.find(Names, SelectName) then
+                    Name = SelectName
+                elseif Current and table.find(Names, Current) then
+                    Name = Current
+                elseif Names[1] then
+                    Name = Names[1]
+                end
+
+                if Name then
+                    ExtensionList:Set(Name, false)
+                end
+                return Names, Name
+            end
+
+            ExtensionSavingTab:SetSelected(true)
+
+            local _, InitialName = RefreshExtensionList()
+            if InitialName then
+                LoadExtensionIntoWorkspace(InitialName)
+            else
+                ClearWorkspace()
+            end
+
+            -- After the script has added its own tabs
+            task.defer(function()
+                local AutoNames = Library:ExtensionFile("List")
+                for _, AutoName in AutoNames do
+                    local Source = Library:ExtensionFile("Read", AutoName)
+                    if type(Source) == "string" and ParseMetadata(Source).Load then
+                        RunExtension(AutoName, nil, Source)
+                    end
+                end
+            end)
+
+            -- what an extension left behind goes away with the menu
+            Window.ScreenGui.Destroying:Connect(function()
+                for _, Record in ExtensionRuns do
+                    for _, Cleanup in Record.Cleanups do
+                        pcall(Cleanup)
+                    end
+                    if Record.Effect then
+                        Record.Effect:Destroy()
+                    end
+                end
+                table.clear(ExtensionRuns)
+            end)
+        end
+
+        -- saved configs, the theme page and the menu's own options
+        -- configs are kept per game, themes are the same in every game (spectralhook/themes)
+        function Panels.Pages:Configs(Window)
+            local Tab, SubTab, Section, Color
+            local NameBox, Names, ConfigList, ManageButtons, ConfigActions, ThemeList
+
+            Tab = Window:BuiltInTab({ Name = "configs" })
+            do
+                SubTab = Tab:SubTab({ Name = "configs" })
+                do
+                    Names = Library:Config("List")
+
+                    Section = SubTab:Section({ Name = "configs", Column = 1 })
+                    do
+                        ConfigList = Section:List({
+                            Name = "configs",
+                            Items = Names,
+                            Default = Names[1],
+                            Height = 118,
+                            Callback = function(Value)
+                                NameBox:Set(Value, false)
+                            end
+                        })
+                    end
+
+                    Section = SubTab:Section({ Name = "manage", Column = 2 })
+                    do
+                        NameBox = Section:Textbox({
+                            Name = "Config name",
+                            Placeholder = "config name"
+                        })
+                        if Names[1] then
+                            NameBox:Set(Names[1], false)
+                        end
+
+                        ManageButtons = Section:Button({
+                            Name = "Create",
+                            Callback = function()
+                                local ConfigName = NameBox:Get()
+                                if Library:Config("New", ConfigName) then
+                                    local NewNames = Library:Config("List")
+                                    ConfigList:SetItems(NewNames)
+                                    ConfigList:Set(ConfigName, false)
+                                    NameBox:Set(ConfigName, false)
+                                end
+                            end
+                        })
+                        do
+                            ManageButtons:Add({
+                                Name = "Delete",
+                                Callback = function()
+                                    if Library:Config("Delete", NameBox:Get()) then
+                                        local NewNames = Library:Config("List")
+                                        ConfigList:SetItems(NewNames)
+                                        local NextName = NewNames[1]
+                                        if NextName then
+                                            ConfigList:Set(NextName, false)
+                                            NameBox:Set(NextName, false)
+                                        else
+                                            NameBox:Set("", false)
+                                        end
+                                    end
+                                end
+                            })
+                        end
+
+                        ConfigActions = Section:Button({
+                            Name = "Load",
+                            Callback = function()
+                                Library:Config("Load", NameBox:Get())
+                            end
+                        })
+                        do
+                            ConfigActions:Add({
+                                Name = "Save",
+                                Callback = function()
+                                    Library:Config("Save", NameBox:Get())
+                                end
+                            })
+                        end
+                    end
+                end
+
+                SubTab = Tab:SubTab({ Name = "theme" })
+                do
+                    Section = SubTab:Section({ Name = "colors", Column = 1 })
+                    do
+                        for _, Field in Themes.Fields do
+                            local Key = Field.Key
+                            local Flag = "Theme_" .. Key
+
+                            Color = Section:Colorpicker({
+                                Name = Field.Name,
+                                Default = Themes:Get(Key),
+                                Flag = Flag,
+                                Callback = function(Value)
+                                    Themes:SetColor(Key, Value)
+                                end
+                            })
+                            Themes.Pickers[Key] = Color
+                            Components[Flag] = {
+                                Get = function()
+                                    return Themes:Hex(Themes:Get(Key))
+                                end,
+                                Set = function(Value)
+                                    local NewColor = type(Value) == "string" and Themes:FromHex(Value) or Value
+                                    if typeof(NewColor) == "Color3" then
+                                        Themes:SetColor(Key, NewColor)
+                                    end
+                                end
+                            }
+                        end
+                    end
+
+                    do
+                        local DefaultList, ThemeName
+                        local SelectedTheme = "default"
+
+                        -- Both lists share one selection, so export always uses the theme picked last
+                        local function SelectTheme(Name)
+                            SelectedTheme = Name
+                            if Library:IsDefaultTheme(Name) then
+                                DefaultList:Set(Name, false)
+                                ThemeList:Clear()
+                                ThemeName:Set("", false)
+                            else
+                                DefaultList:Clear()
+                                ThemeList:Set(Name, false)
+                                ThemeName:Set(Name, false)
+                            end
+                        end
+
+                        local function RefreshThemes(Selected)
+                            ThemeList:SetItems(Library:Theme("Custom"))
+                            SelectTheme(Selected)
+                        end
+
+                        local function LoadTheme(Name)
+                            if not Name then
+                                Window:Notify("pick a theme first", 3)
+                            elseif Library:Theme("Load", Name) then
+                                Window:Notify("loaded " .. Name, 3)
+                            else
+                                Window:Notify("could not load " .. Name, 3)
+                            end
+                        end
+
+                        Section = SubTab:Section({ Name = "default themes", Column = 1 })
+                        DefaultList = Section:List({
+                            Name = "built-in",
+                            Items = Library:Theme("Default"),
+                            Default = "default",
+                            Height = 198,
+                            Callback = SelectTheme
+                        })
+                        Section:Button({
+                            Name = "Load",
+                            Callback = function()
+                                LoadTheme(DefaultList:Get())
+                            end
+                        })
+
+                        Section = SubTab:Section({ Name = "custom themes", Column = 2 })
+                        ThemeList = Section:List({
+                            Name = "created",
+                            Items = Library:Theme("Custom"),
+                            Height = 118,
+                            Callback = SelectTheme
+                        })
+                        ThemeName = Section:Textbox({
+                            Name = "theme name",
+                            Placeholder = "theme name"
+                        })
+                        SelectTheme(Themes.Current)
+
+                        local ThemeButtons = Section:Button({
+                            Name = "Load",
+                            Callback = function()
+                                LoadTheme(ThemeList:Get())
+                            end
+                        })
+                        ThemeButtons:Add({
+                            Name = "Save",
+                            Callback = function()
+                                local Value = ThemeName:Get():match("^%s*(.-)%s*$")
+                                if Value == "" or Library:IsDefaultTheme(Value) then
+                                    Window:Notify("type a new theme name first", 3)
+                                elseif Library:Theme("Save", Value) then
+                                    RefreshThemes(Value)
+                                    Window:Notify("saved " .. Value, 3)
+                                else
+                                    Window:Notify("could not save " .. Value, 3)
+                                end
+                            end
+                        })
+                        ThemeButtons:Add({
+                            Name = "Delete",
+                            Callback = function()
+                                local Selected = ThemeList:Get()
+                                if not Selected then
+                                    Window:Notify("pick a custom theme first", 3)
+                                elseif Library:Theme("Delete", Selected) then
+                                    RefreshThemes("default")
+                                    Window:Notify("deleted " .. Selected, 3)
+                                else
+                                    Window:Notify("could not delete " .. Selected, 3)
+                                end
+                            end
+                        })
+
+                        Section = SubTab:Section({ Name = "export / import", Column = 2 })
+                        local ThemeCode = Section:Editor({
+                            Name = "theme code",
+                            Plain = true,
+                            Height = 184,
+                            Placeholder = "--theme name"
+                        })
+
+                        local CodeButtons = Section:Button({
+                            Name = "Export theme",
+                            Callback = function()
+                                local Selected = SelectedTheme
+                                local Code = Library:Theme("Export", Selected)
+                                if not Code then
+                                    Window:Notify("could not export " .. Selected, 3)
+                                    return
+                                end
+                                ThemeCode:Set(Code)
+                                Window:Notify(ThemeCode:CopyAll() and "copied " .. Selected or "exported " .. Selected, 3)
+                            end
+                        })
+                        CodeButtons:Add({
+                            Name = "Import theme",
+                            Callback = function()
+                                local Added, Problem, Existing = Library:Theme("Import", ThemeCode:Get())
+                                if Added then
+                                    RefreshThemes(Added)
+                                    Window:Notify("added " .. Added, 3)
+                                elseif Problem == "exists" then
+                                    RefreshThemes(Existing)
+                                    Window:Notify(Existing .. " is already in your list", 3)
+                                elseif Problem == "name" then
+                                    Window:Notify("put --theme name on the first line", 3)
+                                elseif Problem == "code" then
+                                    Window:Notify("paste a theme code first", 3)
+                                else
+                                    Window:Notify("could not save the theme", 3)
+                                end
+                            end
+                        })
+                    end
+                end
+
+                SubTab = Tab:SubTab({ Name = "ui settings" })
+                do
+                    Section = SubTab:Section({ Name = "personalization", Column = 1 })
+                    do
+                        Section:Keybind({
+                            Name = "UI Keybind",
+                            Default = Window.Bind,
+                            Flag = "UI Bind",
+                            Callback = function(Key)
+                                Window:SetBind(Key)
+                            end
+                        })
+                    end
+
+                    Section = SubTab:Section({ Name = "hud", Column = 2 })
+                    do
+                        Section:Toggle({
+                            Name = "Keybind List",
+                            Default = true,
+                            Flag = "Keybinds",
+                            Callback = function(Value)
+                                Window.Keybinds:SetEnabled(Value)
+                            end
+                        })
+                        Section:Toggle({
+                            Name = "Watermark",
+                            Default = true,
+                            Flag = "Watermark",
+                            Callback = function(Value)
+                                Window.Watermark:SetVisible(Value)
+                            end
+                        })
+                        Section:Toggle({
+                            Name = "Notifications",
+                            Default = true,
+                            Flag = "Notifications",
+                            Callback = function(Value)
+                                Window.Notifications:SetEnabled(Value)
+                            end
+                        })
+                        Section:Button({
+                            Name = "Test notify",
+                            Callback = function()
+                                Window:Notify("Hello World!", 3)
+                            end
+                        })
+                    end
                 end
             end
         end
